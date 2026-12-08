@@ -79,7 +79,15 @@
   const CSS = `
     :host {
       all: initial;
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --dm-paper: #ffffff;
+      --dm-paper-subtle: #f5f5f3;
+      --dm-ink: #000000;
+      --dm-graphite: #575754;
+      --dm-muted: #8a8a86;
+      --dm-rule: #d6d6d2;
+      --dm-rule-light: #e7e7e4;
+      --dm-proof-red: #b91c1c;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
     }
     * { box-sizing: border-box; }
 
@@ -101,12 +109,11 @@
       z-index: 26;
     }
 
-    /* Calm, unbroken pixel-locked red strikethrough directly over wrong words */
+    /* Editorial red-pencil strikethrough directly over words to delete */
     .dm-del-box {
       position: fixed;
-      background: rgba(239, 68, 68, 0.13);
-      border-bottom: 1.5px solid rgba(220, 38, 38, 0.62);
-      border-radius: 2.5px;
+      background: rgba(185, 28, 28, 0.075);
+      border-radius: 2px;
       pointer-events: none;
       z-index: 2;
     }
@@ -115,17 +122,16 @@
       position: absolute;
       left: 0;
       right: 0;
-      top: 52%;
-      height: 1.4px;
-      background: rgba(220, 38, 38, 0.65);
+      top: 53%;
+      height: 1.25px;
+      background: rgba(185, 28, 28, 0.62);
     }
 
-    /* Sleek pure-insertion tick (ONLY where no red text exists!) */
+    /* Hairline monochrome insertion tick (pure insertions only) */
     .dm-ins-tick {
       position: fixed;
-      width: 2px;
-      background: rgba(2, 132, 199, 0.85);
-      border-radius: 2px;
+      width: 1.5px;
+      background: #000000;
       pointer-events: none;
       z-index: 3;
     }
@@ -133,33 +139,31 @@
       content: '+';
       position: absolute;
       top: -10px;
-      left: -5.5px;
-      width: 13px;
+      left: -5.25px;
+      width: 12px;
       height: 12px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
-      font-size: 10px;
-      font-weight: 800;
+      font-size: 9.5px;
+      font-weight: 700;
       line-height: 1;
       color: #ffffff;
-      background: #0284c7;
-      border-radius: 999px;
-      box-shadow: 0 1px 4px rgba(2, 132, 199, 0.35);
+      background: #000000;
+      border-radius: 2px;
     }
 
-    /* Optional miniature cyan tags above edits when 👻 Tags is ON */
+    /* Optional paper tags above edits when Tags is ON */
     .dm-interline {
       position: fixed;
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
       font-size: 10px;
-      font-weight: 700;
-      line-height: 1.15;
-      color: #0369a1;
-      background: rgba(240, 249, 255, 0.96);
-      border: 1px solid rgba(56, 189, 248, 0.55);
-      border-radius: 4px;
+      font-weight: 500;
+      line-height: 1.2;
+      color: var(--dm-ink);
+      background: var(--dm-paper);
+      border: 1px solid var(--dm-rule);
+      border-radius: 3px;
       padding: 1px 5px;
       white-space: nowrap;
       max-width: 240px;
@@ -169,42 +173,11 @@
       z-index: 4;
     }
 
-    /* Non-blocking preview card (grows upward via translateY(-100%) so it NEVER covers red text below!) */
-    .dm-preview-card {
-      position: fixed;
-      transform: translateY(-100%);
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
-      font-size: 11px;
-      line-height: 1.35;
-      color: #0c4a6e;
-      background: rgba(248, 252, 255, 0.98);
-      border: 1px solid rgba(56, 189, 248, 0.65);
-      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
-      border-radius: 8px;
-      padding: 4px 9px;
-      max-width: 440px;
-      pointer-events: none;
-      z-index: 25;
-      backdrop-filter: blur(6px);
-    }
-    .dm-preview-card .dm-pc-tag {
-      font-size: 9.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-      margin-right: 6px;
-      padding: 1px 5px;
-      border-radius: 4px;
-    }
-    .dm-preview-card .dm-pc-tag.replace { background: rgba(14,165,233,0.14); color: #0284c7; }
-    .dm-preview-card .dm-pc-tag.insert  { background: rgba(16,185,129,0.14); color: #059669; }
-    .dm-preview-card .dm-pc-tag.delete  { background: rgba(239,68,68,0.14); color: #dc2626; }
-
-    /* === INLINE SCHEMATIC GHOST TEXT RIGHT AT BLINKING CURSOR === */
+    /* === INLINE GRAPHITE TRACING-PAPER GHOST TEXT AT CURSOR === */
     .dm-ghost-line {
       position: fixed;
       background: #ffffff;
-      color: rgba(2, 132, 199, 0.56);
+      color: rgba(0, 0, 0, 0.32);
       white-space: pre;
       pointer-events: none;
       z-index: 22;
@@ -212,204 +185,368 @@
       padding-top: 0;
     }
     .dm-ghost-line.dm-ghost-cont {
-      background: rgba(255, 255, 255, 0.96);
-      border-left: 2px solid rgba(14, 165, 233, 0.45);
-      border-radius: 0 4px 4px 0;
+      background: rgba(255, 255, 255, 0.97);
+      border-left: 1.5px solid #000000;
       padding-left: 5px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
     }
     .dm-ghost-line .dm-g-next {
-      color: rgba(2, 132, 199, 0.92);
+      color: rgba(0, 0, 0, 0.58);
       text-decoration: underline;
       text-decoration-style: dotted;
-      text-decoration-color: rgba(14, 165, 233, 0.72);
+      text-decoration-color: rgba(0, 0, 0, 0.42);
       text-underline-offset: 2px;
     }
 
-    /* Completion ✓ sparkle pulse */
+    /* Quiet ink completion confirmation */
     @keyframes dmPopUp {
-      0%   { opacity: 0; transform: translateY(4px) scale(0.82); }
-      22%  { opacity: 1; transform: translateY(-4px) scale(1.04); }
-      75%  { opacity: 1; transform: translateY(-9px) scale(1); }
-      100% { opacity: 0; transform: translateY(-16px) scale(0.95); }
+      0%   { opacity: 0; transform: translateY(3px); }
+      20%  { opacity: 1; transform: translateY(-3px); }
+      75%  { opacity: 1; transform: translateY(-7px); }
+      100% { opacity: 0; transform: translateY(-12px); }
     }
     .dm-done-pop {
       position: fixed;
-      background: #10b981;
+      background: #000000;
       color: #ffffff;
-      font-size: 10.5px;
-      font-weight: 800;
+      font-size: 10px;
+      font-weight: 600;
       padding: 2px 7px;
-      border-radius: 999px;
-      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.42);
+      border-radius: 3px;
       pointer-events: none;
-      animation: dmPopUp 680ms ease-out forwards;
+      animation: dmPopUp 620ms ease-out forwards;
     }
 
-    /* Focus ring when jumping via ↓ Next Edit (Alt+N) */
+    /* Hairline focus frame when jumping via Next (Alt+N) */
     @keyframes dmFocusPulse {
-      0%   { opacity: 0.95; transform: scale(0.97); }
-      60%  { opacity: 0.85; transform: scale(1.03); }
-      100% { opacity: 0; transform: scale(1.07); }
+      0%   { opacity: 0.95; transform: scale(0.98); }
+      65%  { opacity: 0.85; transform: scale(1.01); }
+      100% { opacity: 0; transform: scale(1.03); }
     }
     .dm-focus-ring {
       position: fixed;
-      border: 2px solid #0ea5e9;
-      background: rgba(14, 165, 233, 0.10);
-      border-radius: 5px;
-      box-shadow: 0 0 14px rgba(14, 165, 233, 0.42);
+      border: 1.5px solid #000000;
+      background: rgba(0, 0, 0, 0.04);
+      border-radius: 3px;
       pointer-events: none;
-      animation: dmFocusPulse 900ms ease-out forwards;
+      animation: dmFocusPulse 850ms ease-out forwards;
     }
 
-    /* Left-margin paragraph progress badge */
+    /* Quiet monochrome left-margin paragraph badges */
     .dm-p-badge {
       position: fixed;
       font-size: 9.5px;
-      font-weight: 800;
-      padding: 1.5px 6px;
-      border-radius: 99px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      padding: 1.5px 5.5px;
+      border-radius: 3px;
       white-space: nowrap;
       pointer-events: auto;
       cursor: pointer;
       user-select: none;
       z-index: 6;
+      transition: border-color 120ms ease, color 120ms ease;
     }
-    .dm-p-badge.ok { color: #059669; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); }
-    .dm-p-badge.wip { color: #0284c7; background: rgba(240,249,255,0.96); border: 1px solid rgba(14,165,233,0.4); }
-    .dm-p-badge.wip:hover { background: #e0f2fe; }
-    .dm-p-badge.del { color: #dc2626; background: rgba(254,242,242,0.96); border: 1px solid rgba(239,68,68,0.45); }
+    .dm-p-badge.ok { color: #000000; background: var(--dm-paper-subtle); border: 1px solid var(--dm-rule-light); }
+    .dm-p-badge.wip { color: var(--dm-graphite); background: var(--dm-paper); border: 1px solid var(--dm-rule); }
+    .dm-p-badge.wip:hover { border-color: #000000; color: #000000; }
+    .dm-p-badge.del { color: var(--dm-proof-red); background: #ffffff; border: 1px solid rgba(185, 28, 28, 0.35); }
 
-    /* === MODE 2: 100% OPAQUE CLEAN UPDATED VIEW === */
+    /* === MODE 2: CLEAN PAPER PREVIEW === */
     #dm-updated-sheet {
       position: absolute;
       width: 816px;
       min-height: 1056px;
       padding: 64px 96px 96px;
       background: #ffffff;
-      box-shadow: 0 2px 14px rgba(15, 23, 42, 0.16);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
       pointer-events: none;
       font-family: Arial, -apple-system, BlinkMacSystemFont, sans-serif;
       font-size: 15px;
       line-height: 1.95;
-      color: #111827;
+      color: #000000;
       display: none;
     }
     #dm-updated-sheet.visible { display: block; }
     .dm-u-banner {
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
       font-size: 11px;
-      font-weight: 700;
-      color: #0369a1;
-      background: #f0f9ff;
-      border: 1px solid #bae6fd;
-      border-radius: 8px;
-      padding: 6px 12px;
-      margin-bottom: 20px;
+      font-weight: 500;
+      color: var(--dm-graphite);
+      background: var(--dm-paper-subtle);
+      border: 1px solid var(--dm-rule-light);
+      border-radius: 4px;
+      padding: 7px 12px;
+      margin-bottom: 24px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 14px;
     }
+    .dm-u-banner strong { color: #000000; font-weight: 600; }
     .dm-u-para { position: relative; margin-bottom: 14px; }
     .dm-u-para.kind-body { text-indent: 48px; }
     .dm-u-para.kind-meta { text-align: center; }
     .dm-u-para.kind-source { font-size: 13.5px; line-height: 1.55; margin-bottom: 7px; padding-left: 24px; text-indent: -24px; }
     .dm-u-tag {
-      position: absolute; left: -78px; top: 4px; text-indent: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
-      font-size: 9.5px; font-weight: 800; padding: 1.5px 6px; border-radius: 99px;
+      position: absolute; left: -76px; top: 5px; text-indent: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      font-size: 9.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+      padding: 1.5px 5.5px; border-radius: 3px;
       pointer-events: auto; cursor: pointer;
     }
-    .dm-u-tag.ok { color: #059669; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); }
-    .dm-u-tag.wip { color: #0284c7; background: rgba(14,165,233,0.10); border: 1px solid rgba(14,165,233,0.35); }
-    .dm-u-tag.move { color: #7c3aed; background: rgba(139,92,246,0.14); border: 1px solid rgba(139,92,246,0.45); }
-    .dm-w-matched { color: #111827; }
+    .dm-u-tag.ok { color: #000000; background: var(--dm-paper-subtle); border: 1px solid var(--dm-rule-light); }
+    .dm-u-tag.wip { color: var(--dm-graphite); background: #ffffff; border: 1px solid var(--dm-rule); }
+    .dm-u-tag.wip:hover { border-color: #000000; color: #000000; }
+    .dm-u-tag.move { color: #000000; background: #ffffff; border: 1px dashed #000000; }
+    .dm-w-matched { color: #000000; }
     .dm-w-ghost {
-      color: #0369a1; background: rgba(14, 165, 233, 0.10);
-      border-bottom: 1.5px solid rgba(56, 189, 248, 0.55);
-      border-radius: 2px; padding: 0 2px;
+      color: rgba(0, 0, 0, 0.46);
+      background: #f2f2ef;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.28);
+      border-radius: 2px;
+      padding: 0 2px;
     }
 
-    /* === COMPACT TOP FLOATING BAR === */
+    /* === MONOCHROME PAPER DRAFTING BAR === */
     #dm-bar {
-      position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-      display: flex; align-items: center; gap: 7px; padding: 5px 10px;
-      background: rgba(11, 17, 32, 0.94); color: #f1f5f9;
-      border: 1px solid rgba(56, 189, 248, 0.42); border-radius: 999px;
-      box-shadow: 0 10px 28px rgba(2, 6, 23, 0.42); backdrop-filter: blur(12px);
-      pointer-events: auto; z-index: 30; user-select: none;
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      background: var(--dm-paper);
+      color: var(--dm-ink);
+      border: 1px solid var(--dm-rule);
+      border-radius: 6px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.07);
+      pointer-events: auto;
+      z-index: 30;
+      user-select: none;
     }
-    .dm-cube {
-      width: 16px; height: 16px; border-radius: 4px;
-      background: linear-gradient(135deg, #06b6d4 0%, #10b981 55%, #8b5cf6 100%);
-      border: 1px solid rgba(255,255,255,0.45); flex-shrink: 0;
+    .dm-mark {
+      width: 16px;
+      height: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: #000000;
+    }
+    .dm-div {
+      width: 1px;
+      height: 14px;
+      background: var(--dm-rule-light);
+      flex-shrink: 0;
     }
     .dm-seg {
-      display: flex; background: rgba(15, 23, 42, 0.95);
-      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 999px; padding: 2px; gap: 2px;
+      display: flex;
+      background: var(--dm-paper-subtle);
+      border: 1px solid var(--dm-rule-light);
+      border-radius: 4px;
+      padding: 2px;
+      gap: 2px;
     }
     .dm-seg button {
-      border: none; background: transparent; color: #94a3b8;
-      font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+      border: none;
+      background: transparent;
+      color: var(--dm-graphite);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
     }
-    .dm-seg button.on { background: linear-gradient(135deg, #0284c7, #4f46e5); color: #ffffff; }
-    .dm-seg button:hover:not(.on) { color: #e2e8f0; }
+    .dm-seg button.on {
+      background: #000000;
+      color: #ffffff;
+    }
+    .dm-seg button:hover:not(.on) {
+      color: #000000;
+    }
 
-    .dm-meter { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; }
-    .dm-meter-track { width: 50px; height: 6px; background: #1e293b; border-radius: 99px; overflow: hidden; }
-    .dm-meter-fill { height: 100%; background: linear-gradient(90deg, #06b6d4, #10b981); border-radius: 99px; transition: width 180ms ease; }
-    .dm-pct { color: #34d399; white-space: nowrap; }
+    .dm-meter {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 3px;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .dm-meter-track {
+      width: 44px;
+      height: 3px;
+      background: var(--dm-rule-light);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .dm-meter-fill {
+      height: 100%;
+      background: #000000;
+      transition: width 180ms ease;
+    }
+    .dm-pct {
+      color: var(--dm-ink);
+      white-space: nowrap;
+    }
 
     .dm-pill-btn {
-      background: rgba(30, 41, 59, 0.9); border: 1px solid rgba(148, 163, 184, 0.28);
-      color: #e2e8f0; font-size: 11px; font-weight: 700; padding: 4px 8px;
-      border-radius: 999px; cursor: pointer; white-space: nowrap;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--dm-graphite);
+      font-size: 11.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      padding: 3.5px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
     }
-    .dm-pill-btn:hover { background: rgba(51, 65, 85, 0.95); }
-    .dm-pill-btn.active { border-color: #38bdf8; color: #38bdf8; background: rgba(14,165,233,0.16); }
-    .dm-pill-btn.next-btn { border-color: rgba(56,189,248,0.55); color: #7dd3fc; background: rgba(2,132,199,0.2); }
-    .dm-pill-btn.next-btn:hover { background: rgba(2,132,199,0.34); color: #ffffff; }
-    .dm-pill-btn.move-btn { border-color: rgba(139,92,246,0.55); color: #c4b5fd; background: rgba(139,92,246,0.16); }
+    .dm-pill-btn:hover {
+      background: var(--dm-paper-subtle);
+      border-color: var(--dm-rule-light);
+      color: #000000;
+    }
+    .dm-pill-btn.active {
+      background: #000000;
+      border-color: #000000;
+      color: #ffffff;
+    }
+    .dm-pill-btn.next-btn {
+      border-color: var(--dm-rule);
+      color: #000000;
+      background: var(--dm-paper);
+    }
+    .dm-pill-btn.next-btn:hover {
+      border-color: #000000;
+      background: var(--dm-paper-subtle);
+    }
+    .dm-pill-btn.move-btn {
+      border: 1px dashed var(--dm-graphite);
+      color: #000000;
+    }
 
     #dm-moves-pop {
-      position: fixed; top: 52px; left: 50%; transform: translateX(-50%);
-      width: 440px; max-width: 92vw; background: rgba(11, 17, 32, 0.96); color: #f1f5f9;
-      border: 1px solid rgba(139, 92, 246, 0.55); border-radius: 11px; padding: 12px;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55); pointer-events: auto; z-index: 36; display: none;
+      position: fixed;
+      top: 50px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 440px;
+      max-width: 92vw;
+      background: var(--dm-paper);
+      color: var(--dm-ink);
+      border: 1px solid var(--dm-rule);
+      border-radius: 6px;
+      padding: 14px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+      pointer-events: auto;
+      z-index: 36;
+      display: none;
     }
     #dm-moves-pop.open { display: block; }
     .dm-move-card {
-      background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(139, 92, 246, 0.35);
-      border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 11.5px;
+      background: var(--dm-paper-subtle);
+      border: 1px solid var(--dm-rule-light);
+      border-radius: 4px;
+      padding: 9px 10px;
+      margin-top: 8px;
+      font-size: 12px;
     }
+
+    /* Paper Blueprint Modal */
     .dm-modal-bg {
-      position: fixed; inset: 0; background: rgba(2,6,23,0.72);
-      display: flex; align-items: center; justify-content: center;
-      pointer-events: auto; z-index: 50; backdrop-filter: blur(4px);
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: auto;
+      z-index: 50;
+      backdrop-filter: blur(2px);
     }
     .dm-modal {
-      width: 560px; max-width: 92vw; background: #0f172a;
-      border: 1px solid rgba(56,189,248,0.45); border-radius: 12px; padding: 16px; color: #f1f5f9;
+      width: 560px;
+      max-width: 92vw;
+      background: #ffffff;
+      border: 1px solid var(--dm-rule);
+      border-radius: 6px;
+      padding: 20px;
+      color: #000000;
+      box-shadow: 0 16px 44px rgba(0, 0, 0, 0.14);
     }
-    .dm-modal h2 { font-size: 15px; font-weight: 800; color: #38bdf8; margin-bottom: 6px; }
-    .dm-modal p { font-size: 12px; color: #94a3b8; margin-bottom: 10px; }
+    .dm-modal h2 {
+      font-size: 15px;
+      font-weight: 600;
+      color: #000000;
+      margin: 0 0 4px 0;
+      letter-spacing: -0.01em;
+    }
+    .dm-modal p {
+      font-size: 12.5px;
+      color: var(--dm-graphite);
+      margin: 0 0 12px 0;
+      line-height: 1.45;
+    }
     .dm-modal textarea {
-      width: 100%; height: 240px; background: #090e1a; color: #f8fafc;
-      border: 1px solid rgba(148,163,184,0.28); border-radius: 8px; padding: 10px;
-      font-size: 12px; line-height: 1.45; margin-bottom: 10px; resize: vertical;
+      width: 100%;
+      height: 240px;
+      background: var(--dm-paper-subtle);
+      color: #000000;
+      border: 1px solid var(--dm-rule);
+      border-radius: 4px;
+      padding: 10px 12px;
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.5;
+      margin-bottom: 12px;
+      resize: vertical;
+      outline: none;
     }
-    .dm-modal-btns { display: flex; justify-content: flex-end; gap: 8px; }
+    .dm-modal textarea:focus {
+      background: #ffffff;
+      border-color: #000000;
+    }
+    .dm-modal-btns {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
     .dm-btn {
-      padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(148,163,184,0.28);
-      background: #1e293b; color: #f8fafc; font-size: 11px; font-weight: 700; cursor: pointer;
+      padding: 6px 12px;
+      border-radius: 4px;
+      border: 1px solid var(--dm-rule);
+      background: #ffffff;
+      color: #000000;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
     }
-    .dm-btn.primary { background: linear-gradient(135deg, #0284c7, #4f46e5); border-color: transparent; }
+    .dm-btn:hover { background: var(--dm-paper-subtle); border-color: #000000; }
+    .dm-btn.primary { background: #000000; color: #ffffff; border-color: #000000; }
+    .dm-btn.primary:hover { background: #262626; }
 
     #dm-toast {
-      position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
-      background: rgba(15,23,42,0.95); color: #34d399; border: 1px solid rgba(52,211,153,0.5);
-      padding: 5px 13px; border-radius: 999px; font-size: 11px; font-weight: 700;
-      opacity: 0; transition: opacity 160ms ease; pointer-events: none; z-index: 60;
+      position: fixed;
+      top: 52px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #000000;
+      color: #ffffff;
+      padding: 5px 12px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      opacity: 0;
+      transition: opacity 150ms ease;
+      pointer-events: none;
+      z-index: 60;
     }
     #dm-toast.show { opacity: 1; }
   `;
@@ -423,20 +560,28 @@
     <div id="dm-fx-layer"></div>
     <div id="dm-hover-root"></div>
     <div id="dm-bar">
-      <div class="dm-cube"></div>
-      <div class="dm-seg" id="dm-view-seg">
-        <button data-v="live" class="on" title="Live pixel-locked schematic right on your real Google Doc (Alt+V)">🎯 Live Edit</button>
-        <button data-v="updated" title="Clean opaque preview of the finished document (Alt+V)">✨ Updated View</button>
-        <button data-v="real" title="Hide overlay cleanly (Alt+V)">👁 Real</button>
+      <div class="dm-mark" title="DocMatica">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="12" height="12" rx="1.5" stroke="currentColor" stroke-width="1.25"/>
+          <line x1="1" y1="5.5" x2="13" y2="5.5" stroke="currentColor" stroke-width="1"/>
+          <line x1="5.5" y1="5.5" x2="5.5" y2="13" stroke="currentColor" stroke-width="1"/>
+        </svg>
       </div>
+      <div class="dm-seg" id="dm-view-seg">
+        <button data-v="live" class="on" title="Live schematic overlay (Alt+V)">Edit</button>
+        <button data-v="updated" title="Clean paper preview of target draft (Alt+V)">Preview</button>
+        <button data-v="real" title="Hide overlay (Alt+V)">Off</button>
+      </div>
+      <div class="dm-div"></div>
       <div class="dm-meter">
         <div class="dm-meter-track"><div class="dm-meter-fill" id="dm-fill" style="width:0%"></div></div>
-        <span class="dm-pct" id="dm-pct">0% Built</span>
+        <span class="dm-pct" id="dm-pct">0%</span>
       </div>
-      <button class="dm-pill-btn next-btn" id="dm-next-btn" title="Jump to next unfinished edit (Alt+N)">↓ Next</button>
-      <button class="dm-pill-btn" id="dm-hints-btn" title="Show miniature cyan hints above every edit">👻 Tags</button>
-      <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">✂ Moves</button>
-      <button class="dm-pill-btn" id="dm-bp-btn">📄 Blueprint</button>
+      <div class="dm-div"></div>
+      <button class="dm-pill-btn next-btn" id="dm-next-btn" title="Jump to next edit (Alt+N)">Next</button>
+      <button class="dm-pill-btn" id="dm-hints-btn" title="Show inline tags above edits">Tags</button>
+      <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
+      <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
     </div>
     <div id="dm-moves-pop"></div>
     <div id="dm-modal-root"></div>
@@ -473,11 +618,11 @@
   function spawnDonePulse(x, y) {
     const el = document.createElement('div');
     el.className = 'dm-done-pop';
-    el.textContent = '✓ Placed';
-    el.style.left = `${Math.max(12, x - 18)}px`;
+    el.textContent = '✓';
+    el.style.left = `${Math.max(12, x - 12)}px`;
     el.style.top = `${Math.max(52, y - 22)}px`;
     $fxLayer.appendChild(el);
-    setTimeout(() => el.remove(), 720);
+    setTimeout(() => el.remove(), 660);
   }
 
   function spawnFocusRing(left, top, width, height) {
@@ -866,7 +1011,7 @@
       }
     }
 
-    $nextBtn.textContent = visibleEditCount > 0 ? `↓ Next (${visibleEditCount})` : '✓ Page Clean';
+    $nextBtn.textContent = visibleEditCount > 0 ? `Next (${visibleEditCount})` : 'Done';
 
     // 3. Render inline translucent cyan schematic ghost (pure schematic — zero floating popup bubbles!)
     if (ghostPlan?.mode === 'inline') {
@@ -911,7 +1056,7 @@
       });
       const pct = total > 0 ? Math.round((matched / total) * 100) : 100;
       $fill.style.width = `${pct}%`;
-      $pct.textContent = `${pct}% Built`;
+      $pct.textContent = `${pct}%`;
     } else if (alignedParas) {
       let visMatched = 0, visTarget = 0;
       for (const ap of alignedParas) {
@@ -921,7 +1066,7 @@
       if (visTarget > 0) {
         const vp = Math.round((visMatched / visTarget) * 100);
         $fill.style.width = `${vp}%`;
-        $pct.textContent = `${vp}% Built`;
+        $pct.textContent = `${vp}%`;
       }
     }
   }
@@ -1234,7 +1379,7 @@
     }
     syncStageRect();
     const htmlParts = [
-      `<div class="dm-u-banner"><span>✨ Updated Essay Preview — Black = already in your doc · Blue = remaining edits</span><span>Press Alt+V to return to Live Edit</span></div>`
+      `<div class="dm-u-banner"><span><strong>Preview</strong> — solid ink matches your document; shaded text shows remaining edits</span><span>Alt+V to edit</span></div>`
     ];
     state.fullBlueprint.blocks.forEach((blk, idx) => {
       const ov = state.liveParaOverrides.get(idx);
@@ -1255,7 +1400,7 @@
       }
       const pctBlk = stats.totalTarget > 0 ? Math.round((stats.matched / stats.totalTarget) * 100) : 0;
       const tagClass = status === 'complete' ? 'ok' : blk.isMoved ? 'move' : 'wip';
-      const tagText = status === 'complete' ? '✓ Done' : blk.isMoved ? '✂ Move' : `${pctBlk}% 📋`;
+      const tagText = status === 'complete' ? '✓' : blk.isMoved ? 'Move' : `${pctBlk}%`;
 
       const grouped = [];
       for (const t of tokens) {
@@ -1292,21 +1437,21 @@
     state.fullBlueprint = Engine.buildFullDocBlueprint(src, state.targetText);
     const { moves, stats } = state.fullBlueprint;
     $fill.style.width = `${stats.builtPct}%`;
-    $pct.textContent = `${stats.builtPct}% Built`;
+    $pct.textContent = `${stats.builtPct}%`;
 
     if (moves.length > 0) {
       $movesBtn.style.display = 'inline-block';
-      $movesBtn.textContent = `✂ ${moves.length} Move${moves.length > 1 ? 's' : ''}`;
+      $movesBtn.textContent = `${moves.length} Move${moves.length > 1 ? 's' : ''}`;
       $movesPop.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong style="color:#c4b5fd;font-size:12px;">⚡ Smart Moves (Cut & Paste instead of retyping)</strong>
-          <button class="dm-pill-btn" id="dm-close-moves">✕</button>
+          <strong style="color:#000000;font-size:12px;">Moved paragraphs (cut and paste instead of retyping)</strong>
+          <button class="dm-pill-btn" id="dm-close-moves">Close</button>
         </div>
         ${moves.map((m, i) => `
           <div class="dm-move-card">
-            <div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">Move #${i + 1}: ${escapeHtml(m.fromLabel)} → ${escapeHtml(m.toLabel)}</div>
-            <div style="color:#cbd5e1;margin-bottom:6px;word-break:break-all;">${escapeHtml(m.targetText)}</div>
-            <button class="dm-btn primary" data-copy="${escapeHtml(m.targetText)}">📋 Copy Moved Text</button>
+            <div style="color:#000000;font-weight:600;margin-bottom:4px;">Move ${i + 1}: ${escapeHtml(m.fromLabel)} to ${escapeHtml(m.toLabel)}</div>
+            <div style="color:#575754;margin-bottom:8px;word-break:break-word;">${escapeHtml(m.targetText)}</div>
+            <button class="dm-btn primary" data-copy="${escapeHtml(m.targetText)}">Copy text</button>
           </div>
         `).join('')}
       `;
@@ -1348,13 +1493,13 @@
     $modalRoot.innerHTML = `
       <div class="dm-modal-bg" id="dm-modal-bg">
         <div class="dm-modal">
-          <h2>🧱 DocMatica Target Blueprint</h2>
-          <p>Paste your target draft below to project a live Litematica-style schematic onto this Google Doc (stored locally per document).</p>
-          <textarea id="dm-modal-ta" placeholder="Paste your revised essay or target text here...">${escapeHtml(state.targetText)}</textarea>
+          <h2>Target blueprint</h2>
+          <p>Paste your target draft below to project a live tracing overlay onto this document. Stored locally per document.</p>
+          <textarea id="dm-modal-ta" placeholder="Paste your revised draft here...">${escapeHtml(state.targetText)}</textarea>
           <div class="dm-modal-btns">
-            <button class="dm-btn" id="dm-m-preset">✨ Load Sample</button>
+            <button class="dm-btn" id="dm-m-preset">Load sample</button>
             <button class="dm-btn" id="dm-m-cancel">Cancel</button>
-            <button class="dm-btn primary" id="dm-m-apply">🎯 Apply Blueprint</button>
+            <button class="dm-btn primary" id="dm-m-apply">Apply blueprint</button>
           </div>
         </div>
       </div>
@@ -1399,7 +1544,7 @@
       const order = ['live', 'updated', 'real'];
       const next = order[(order.indexOf(state.viewMode) + 1) % order.length];
       setViewMode(next);
-      showToast(next === 'live' ? '🎯 Live Edit' : next === 'updated' ? '✨ Updated View' : '👁 Real');
+      showToast(next === 'live' ? 'Edit mode' : next === 'updated' ? 'Preview mode' : 'Overlay off');
       e.preventDefault();
     } else if (k === 'n') {
       jumpToNextEdit();

@@ -15,15 +15,15 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 - **Pure Litematica Workflow on Real Google Docs:**
   - **Red strikethrough** marks wrong words, case mismatches, missing spaces, and accidental double spaces—coalesced cleanly into natural phrases.
   - **Sleek cyan `+` ticks** appear only at pure insertion spots (zero visual clutter on red spans).
-  - **Delete the red text → translucent blue schematic snaps to your blinking cursor** on the exact same pixel baseline, shrinking character-by-character as you type with **zero flicker**.
+  - **Delete the red text → translucent graphite ghost text snaps to your blinking cursor** on the exact same pixel baseline, shrinking character-by-character as you type with **zero flicker**.
 - **Three Instant View Modes (`Alt+V`):**
-  - **🎯 Live Edit** — Pixel-locked schematic directly over your real Google Doc.
-  - **✨ Updated View** — Clean 100% opaque preview showing matched words in solid black and remaining edits in blue, synced live as you type.
-  - **👁 Real** — Hides the overlay cleanly in one keypress.
+  - **Edit** — Pixel-locked tracing overlay directly over your real Google Doc.
+  - **Preview** — Clean 100% opaque paper view showing matched words in solid black ink and remaining edits in shaded graphite, synced live as you type.
+  - **Off** — Hides the overlay cleanly in one keypress.
 - **Smart Navigation & Feedback:**
-  - **`↓ Next` (`Alt+N`)** jumps straight to the next unfinished edit and pulses a focus ring around it.
-  - **Smart Move Detection (`✂ Moves`)** detects relocated paragraphs so you can cut-and-paste instead of retyping.
-  - **Live `% Built` progress meter** + per-paragraph completion badges (`✓`) + subtle `✓ Placed` confirmation pulse.
+  - **`Next` (`Alt+N`)** jumps straight to the next unfinished edit and pulses a hairline focus frame around it.
+  - **Smart Move Detection (`Moves`)** detects relocated paragraphs so you can cut-and-paste instead of retyping.
+  - **Live `%` progress meter** + per-paragraph completion badges (`✓`) + quiet `✓` confirmation pulse.
 
 ---
 
@@ -51,7 +51,7 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Alt + V` | Cycle **🎯 Live Edit** → **✨ Updated View** → **👁 Real** |
+| `Alt + V` | Cycle **Edit** → **Preview** → **Off** |
 | `Alt + N` | Jump to the next unfinished edit |
 
 ---

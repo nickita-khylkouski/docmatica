@@ -6,96 +6,116 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      width: 310px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0b1120;
-      color: #e2e8f0;
-      padding: 14px;
+      width: 312px;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      background: #ffffff;
+      color: #000000;
+      padding: 16px;
     }
     .hdr {
       display: flex;
       align-items: center;
       gap: 10px;
-      margin-bottom: 12px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #e7e7e4;
     }
-    .hdr img { width: 28px; height: 28px; border-radius: 6px; }
-    .hdr h1 { font-size: 15px; font-weight: 700; color: #38bdf8; letter-spacing: 0.2px; }
-    .hdr p { font-size: 11px; color: #94a3b8; }
-    .btn-row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .hdr-mark {
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid #000000;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .hdr h1 { font-size: 14px; font-weight: 600; color: #000000; letter-spacing: -0.01em; }
+    .hdr p { font-size: 11px; color: #575754; margin-top: 1px; }
+    .btn-row { display: flex; gap: 8px; margin-bottom: 12px; }
     button {
       flex: 1;
-      padding: 8px 10px;
-      border-radius: 7px;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      background: rgba(14, 165, 233, 0.16);
-      color: #e0f2fe;
+      padding: 7px 10px;
+      border-radius: 4px;
+      border: 1px solid #d6d6d2;
+      background: #ffffff;
+      color: #000000;
       font-size: 12px;
-      font-weight: 600;
+      font-weight: 500;
       cursor: pointer;
     }
-    button:hover { background: rgba(14, 165, 233, 0.3); }
+    button:hover { background: #f5f5f3; border-color: #000000; }
     button.primary {
-      background: linear-gradient(135deg, #06b6d4, #6366f1);
-      border-color: transparent;
-      color: #fff;
+      background: #000000;
+      border-color: #000000;
+      color: #ffffff;
     }
-    label { display: block; font-size: 11px; color: #94a3b8; margin-bottom: 5px; font-weight: 600; }
+    button.primary:hover { background: #262626; }
+    label { display: block; font-size: 11.5px; color: #575754; margin-bottom: 6px; font-weight: 500; }
     textarea {
       width: 100%;
-      height: 110px;
-      background: #0f172a;
-      color: #f1f5f9;
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      border-radius: 7px;
-      padding: 8px;
-      font-size: 11.5px;
-      line-height: 1.4;
+      height: 112px;
+      background: #f5f5f3;
+      color: #000000;
+      border: 1px solid #d6d6d2;
+      border-radius: 4px;
+      padding: 8px 10px;
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.45;
       resize: vertical;
-      margin-bottom: 8px;
+      margin-bottom: 10px;
+      outline: none;
     }
-    .status { font-size: 11px; color: #34d399; min-height: 16px; margin-top: 4px; }
+    textarea:focus { background: #ffffff; border-color: #000000; }
+    .status { font-size: 11.5px; color: #000000; min-height: 16px; margin-top: 2px; }
     .keys {
       margin-top: 10px;
-      padding-top: 8px;
-      border-top: 1px solid rgba(148, 163, 184, 0.15);
+      padding-top: 10px;
+      border-top: 1px solid #e7e7e4;
       font-size: 11px;
-      color: #94a3b8;
+      color: #575754;
       display: flex;
       justify-content: space-between;
     }
     kbd {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 4px;
-      padding: 1px 4px;
-      color: #e2e8f0;
+      background: #f5f5f3;
+      border: 1px solid #d6d6d2;
+      border-radius: 3px;
+      padding: 1px 5px;
+      color: #000000;
+      font-family: inherit;
       font-size: 10px;
     }
   </style>
 </head>
 <body>
   <div class="hdr">
-    <img src="../icons/icon48.png" alt="DocMatica" />
+    <div class="hdr-mark">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <rect x="1" y="1" width="12" height="12" rx="1.5" stroke="#000" stroke-width="1.25"/>
+        <line x1="1" y1="5.5" x2="13" y2="5.5" stroke="#000" stroke-width="1"/>
+        <line x1="5.5" y1="5.5" x2="5.5" y2="13" stroke="#000" stroke-width="1"/>
+      </svg>
+    </div>
     <div>
       <h1>DocMatica</h1>
-      <p>Litematica Blueprint Overlay for Docs</p>
+      <p>Tracing overlay for Google Docs</p>
     </div>
   </div>
   <div class="btn-row">
-    <button id="toggleBtn">👁 Toggle Overlay</button>
-    <button id="presetBtn">✨ Load Sample</button>
+    <button id="toggleBtn">Toggle overlay</button>
+    <button id="presetBtn">Load sample</button>
   </div>
-  <label for="bpInput">Paste Custom Target Essay / Blueprint:</label>
-  <textarea id="bpInput" placeholder="Paste any revised essay here and click Apply to layer it over the active Google Doc..."></textarea>
+  <label for="bpInput">Target draft</label>
+  <textarea id="bpInput" placeholder="Paste your revised draft here..."></textarea>
   <div class="btn-row">
-    <button id="applyBtn" class="primary">🧱 Layer Blueprint on Doc</button>
+    <button id="applyBtn" class="primary">Apply blueprint</button>
   </div>
   <div id="status" class="status"></div>
   <div class="keys">
-    <span><kbd>Alt</kbd>+<kbd>V</kbd> View Mode</span>
-    <span><kbd>Alt</kbd>+<kbd>N</kbd> Next Edit</span>
+    <span><kbd>Alt</kbd>+<kbd>V</kbd> View</span>
+    <span><kbd>Alt</kbd>+<kbd>N</kbd> Next edit</span>
   </div>
   <script src="popup.js"></script>
 </body>
