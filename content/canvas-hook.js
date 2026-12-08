@@ -1,0 +1,801 @@
+/**
+ * DocMatica v2.1 — Clip-Aware, Mount-Safe, Exact Word-Box MAIN-World Google Docs Canvas Hook
+ *
+ * Captures every `fillText` call into exact measured per-word bounding boxes (`ctx.measureText`)
+ * while faithfully tracking HTML5 Canvas 2D state:
+ *  - Tracks `save()`/`restore()`/`beginPath()`/`rect()`/`moveTo()`/`lineTo()`/`clip()` (including `Path2D`)
+ *    so Google Docs' clipped dirty-rect repaints (`clip(dirtyBand)` + full-page `clearRect`/`fillRect`)
+ *    ONLY clear words inside the dirty band and NEVER wipe the rest of the page!
+ *  - Preserves runs painted onto offscreen/detached canvases when they mount into the DOM!
+ *  - Handles canvas DOM recycling across pages (wipes only on >= 400px mounted tile jumps during draw).
+ *  - Preserves Retina kerning-adjacent glyphs (`'D'+'o'`, `'f'+'i'`, `'i'+'l'`) with zero dropped letters.
+ */
+(function () {
+  'use strict';
+
+  if (window.__DOCMATICA_HOOK_INSTALLED__) return;
+  window.__DOCMATICA_HOOK_INSTALLED__ = true;
+
+  const canvasWordsMap = new WeakMap();
+  const canvasTileTopPx = new WeakMap();
+  const ctxStateMap = new WeakMap();
+  const path2DBoundsMap = new WeakMap();
+  let nextCanvasUid = 1;
+
+  function getCtxState(ctx) {
+    let st = ctxStateMap.get(ctx);
+    if (!st) {
+      st = {
+        clipStack: [],
+        curClip: null,         // { left, top, right, bottom } in raw canvas backing-bitmap px
+        hasUnknownClip: false, // true if clip() was called with an unmeasured Path2D
+        pathBounds: null       // { left, top, right, bottom } in raw canvas backing-bitmap px
+      };
+      ctxStateMap.set(ctx, st);
+    }
+    return st;
+  }
+
+  function transformPoint(m, x, y) {
+    return {
+      x: m.a * x + m.c * y + m.e,
+      y: m.b * x + m.d * y + m.f
+    };
+  }
+
+  function expandBounds(b, px, py) {
+    if (!b) return { left: px, top: py, right: px, bottom: py };
+    if (px < b.left) b.left = px;
+    if (px > b.right) b.right = px;
+    if (py < b.top) b.top = py;
+    if (py > b.bottom) b.bottom = py;
+    return b;
+  }
+
+  function expandRectBounds(b, m, x, y, w, h) {
+    const p1 = transformPoint(m, x, y);
+    const p2 = transformPoint(m, x + w, y);
+    const p3 = transformPoint(m, x + w, y + h);
+    const p4 = transformPoint(m, x, y + h);
+    b = expandBounds(b, p1.x, p1.y);
+    b = expandBounds(b, p2.x, p2.y);
+    b = expandBounds(b, p3.x, p3.y);
+    b = expandBounds(b, p4.x, p4.y);
+    return b;
+  }
+
+  function intersectRect(a, b) {
+    if (!a) return b ? { ...b } : null;
+    if (!b) return { ...a };
+    return {
+      left: Math.max(a.left, b.left),
+      top: Math.max(a.top, b.top),
+      right: Math.min(a.right, b.right),
+      bottom: Math.min(a.bottom, b.bottom)
+    };
+  }
+
+  // Track Path2D bounding boxes in local user-space coordinates for `ctx.clip(path2d)`
+  try {
+    if (typeof Path2D !== 'undefined' && Path2D.prototype && !Path2D.prototype.__docmaticaPatched) {
+      Path2D.prototype.__docmaticaPatched = true;
+      const pRect = Path2D.prototype.rect;
+      if (pRect) {
+        Path2D.prototype.rect = function (x, y, w, h) {
+          try {
+            let b = path2DBoundsMap.get(this) || null;
+            b = expandBounds(b, x, y);
+            b = expandBounds(b, x + w, y + h);
+            path2DBoundsMap.set(this, b);
+          } catch (_) {}
+          return pRect.apply(this, arguments);
+        };
+      }
+      const pMoveTo = Path2D.prototype.moveTo;
+      if (pMoveTo) {
+        Path2D.prototype.moveTo = function (x, y) {
+          try {
+            path2DBoundsMap.set(this, expandBounds(path2DBoundsMap.get(this) || null, x, y));
+          } catch (_) {}
+          return pMoveTo.apply(this, arguments);
+        };
+      }
+      const pLineTo = Path2D.prototype.lineTo;
+      if (pLineTo) {
+        Path2D.prototype.lineTo = function (x, y) {
+          try {
+            path2DBoundsMap.set(this, expandBounds(path2DBoundsMap.get(this) || null, x, y));
+          } catch (_) {}
+          return pLineTo.apply(this, arguments);
+        };
+      }
+    }
+  } catch (_) {}
+
+  /**
+   * Returns numeric vertical page tile offset when canvas is mounted in DOM, or `null` if offscreen/detached.
+   */
+  function getTileTopPx(canvas) {
+    if (!canvas) return null;
+    if (canvas.isConnected === false || !canvas.parentElement) return null;
+    let el = canvas;
+    for (let d = 0; d < 6 && el; d++) {
+      if (el.style && el.style.top && el.style.top !== '0px') {
+        const v = parseFloat(el.style.top);
+        if (!isNaN(v)) return v;
+      }
+      if (el.classList && el.classList.contains('kix-page-paginated')) {
+        return Math.round(el.offsetTop || 0);
+      }
+      el = el.parentElement;
+    }
+    return Math.round(canvas.offsetTop || 0);
+  }
+
+  /**
+   * Ensure a canvas has a runs array, NEVER wiping runs when an offscreen-painted canvas mounts into
+   * the DOM or when layout jitters by a few pixels. Only wipes on true >= 400px page recycling during draw!
+   */
+  function ensureFreshCanvas(canvas, isDrawCall = false) {
+    if (!canvas) return [];
+    const curTop = getTileTopPx(canvas);
+    const prevTop = canvasTileTopPx.get(canvas);
+
+    if (isDrawCall && prevTop !== undefined && prevTop !== null && curTop !== null) {
+      if (Math.abs(curTop - prevTop) >= 400) {
+        canvasWordsMap.set(canvas, []);
+      }
+    }
+    if (curTop !== null) {
+      canvasTileTopPx.set(canvas, curTop);
+    }
+
+    let arr = canvasWordsMap.get(canvas);
+    if (!arr) {
+      arr = [];
+      canvasWordsMap.set(canvas, arr);
+    }
+    return arr;
+  }
+
+  function parseFontSize(fontStr) {
+    if (!fontStr) return 15;
+    const m = /(\d+(?:\.\d+)?)px/i.exec(fontStr);
+    return m ? parseFloat(m[1]) : 15;
+  }
+
+  function isWhiteColor(fillStyle) {
+    const fs = String(fillStyle || '').toLowerCase().replace(/\s+/g, '');
+    return (
+      fs === '#ffffff' ||
+      fs === '#fff' ||
+      fs === 'white' ||
+      fs === 'rgb(255,255,255)' ||
+      fs === 'rgba(255,255,255,1)'
+    );
+  }
+
+  let publishMicrotaskQueued = false;
+  let publishFallbackTimer = null;
+  function schedulePublish(delayMs = 0) {
+    if (delayMs > 0) {
+      if (publishFallbackTimer) return;
+      publishFallbackTimer = setTimeout(() => {
+        publishFallbackTimer = null;
+        publishSnapshot();
+      }, delayMs);
+      return;
+    }
+    // Publish on microtask (0ms, same frame right after Google Docs finishes its synchronous paint pass!)
+    // Eliminates the 25ms stale-canvas keystroke flicker!
+    if (publishMicrotaskQueued) return;
+    publishMicrotaskQueued = true;
+    Promise.resolve().then(() => {
+      publishMicrotaskQueued = false;
+      publishSnapshot();
+    });
+  }
+
+  // Wipe tracked runs whenever canvas backing bitmap is genuinely resized/reset via width/height setter
+  try {
+    for (const prop of ['width', 'height']) {
+      const desc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, prop);
+      if (desc && desc.set && desc.configurable) {
+        Object.defineProperty(HTMLCanvasElement.prototype, prop, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get: desc.get,
+          set: function (val) {
+            try { canvasWordsMap.set(this, []); } catch (_) {}
+            return desc.set.call(this, val);
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  function clearBand(c, x, y, w, h, m, st) {
+    const runs = ensureFreshCanvas(c, true);
+    if (!runs.length) return;
+
+    const rawRect = expandRectBounds(null, m, x, y, w, h);
+    const effective = st && st.curClip ? intersectRect(rawRect, st.curClip) : rawRect;
+    if (!effective) return;
+
+    const cw = effective.right - effective.left;
+    const ch = effective.bottom - effective.top;
+    if (cw <= 1 || ch <= 1) return;
+
+    // If an unmeasured Path2D clip is active, NEVER wipe the whole page on a full-canvas clear!
+    if (st && st.hasUnknownClip && !st.curClip && cw >= c.width * 0.45 && ch >= c.height * 0.35) {
+      return;
+    }
+
+    // Only wipe entire page when post-clip cleared area genuinely covers almost the whole canvas!
+    if (cw >= c.width * 0.75 && ch >= c.height * 0.65) {
+      canvasWordsMap.set(c, []);
+      return;
+    }
+
+    // Partial dirty-band clear: remove ONLY runs whose box substantially overlaps the clipped clear rect!
+    canvasWordsMap.set(
+      c,
+      runs.filter(r => {
+        const ovX = Math.min(r.rawX + r.rawW, effective.right) - Math.max(r.rawX, effective.left);
+        const ovY = Math.min(r.rawY + r.rawH, effective.bottom) - Math.max(r.rawY, effective.top);
+        if (ovX <= 0 || ovY <= 0) return true;
+        // Require >= 35% height AND >= 25% width overlap so adjacent lines' descenders are NEVER deleted!
+        return !(ovY >= r.rawH * 0.35 && ovX >= r.rawW * 0.25);
+      })
+    );
+  }
+
+  function patchContextProto(proto) {
+    if (!proto || proto.__docmaticaPatchedV21) return;
+    proto.__docmaticaPatchedV21 = true;
+
+    const origSave = proto.save;
+    if (origSave) {
+      proto.save = function () {
+        try {
+          const st = getCtxState(this);
+          st.clipStack.push({
+            clip: st.curClip ? { ...st.curClip } : null,
+            hasUnknownClip: st.hasUnknownClip
+          });
+          if (st.clipStack.length > 64) st.clipStack.shift();
+        } catch (_) {}
+        return origSave.apply(this, arguments);
+      };
+    }
+
+    const origRestore = proto.restore;
+    if (origRestore) {
+      proto.restore = function () {
+        try {
+          const st = getCtxState(this);
+          const prev = st.clipStack.pop();
+          if (prev) {
+            st.curClip = prev.clip;
+            st.hasUnknownClip = prev.hasUnknownClip;
+          } else {
+            st.curClip = null;
+            st.hasUnknownClip = false;
+          }
+        } catch (_) {}
+        return origRestore.apply(this, arguments);
+      };
+    }
+
+    const origReset = proto.reset;
+    if (origReset) {
+      proto.reset = function () {
+        try {
+          const st = getCtxState(this);
+          st.clipStack = [];
+          st.curClip = null;
+          st.hasUnknownClip = false;
+          st.pathBounds = null;
+          if (this.canvas) canvasWordsMap.set(this.canvas, []);
+        } catch (_) {}
+        return origReset.apply(this, arguments);
+      };
+    }
+
+    const origBeginPath = proto.beginPath;
+    if (origBeginPath) {
+      proto.beginPath = function () {
+        try { getCtxState(this).pathBounds = null; } catch (_) {}
+        return origBeginPath.apply(this, arguments);
+      };
+    }
+
+    const origRect = proto.rect;
+    if (origRect) {
+      proto.rect = function (x, y, w, h) {
+        try {
+          const st = getCtxState(this);
+          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+          st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
+        } catch (_) {}
+        return origRect.apply(this, arguments);
+      };
+    }
+
+    const origMoveTo = proto.moveTo;
+    if (origMoveTo) {
+      proto.moveTo = function (x, y) {
+        try {
+          const st = getCtxState(this);
+          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+          const p = transformPoint(m, x, y);
+          st.pathBounds = expandBounds(st.pathBounds, p.x, p.y);
+        } catch (_) {}
+        return origMoveTo.apply(this, arguments);
+      };
+    }
+
+    const origLineTo = proto.lineTo;
+    if (origLineTo) {
+      proto.lineTo = function (x, y) {
+        try {
+          const st = getCtxState(this);
+          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+          const p = transformPoint(m, x, y);
+          st.pathBounds = expandBounds(st.pathBounds, p.x, p.y);
+        } catch (_) {}
+        return origLineTo.apply(this, arguments);
+      };
+    }
+
+    const origClip = proto.clip;
+    if (origClip) {
+      proto.clip = function (arg0) {
+        try {
+          const st = getCtxState(this);
+          if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
+            const pb = path2DBoundsMap.get(arg0);
+            if (pb) {
+              const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+              const raw = expandRectBounds(null, m, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top);
+              st.curClip = intersectRect(st.curClip, raw);
+            } else {
+              st.hasUnknownClip = true;
+            }
+          } else if (st.pathBounds) {
+            st.curClip = intersectRect(st.curClip, st.pathBounds);
+          } else {
+            st.hasUnknownClip = true;
+          }
+        } catch (_) {}
+        return origClip.apply(this, arguments);
+      };
+    }
+
+    const origClearRect = proto.clearRect;
+    proto.clearRect = function (x, y, w, h) {
+      try {
+        const c = this.canvas;
+        if (c && canvasWordsMap.has(c)) {
+          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+          clearBand(c, x, y, w, h, m, getCtxState(this));
+          if (c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish();
+        }
+      } catch (_) {}
+      return origClearRect.apply(this, arguments);
+    };
+
+    const origFillRect = proto.fillRect;
+    proto.fillRect = function (x, y, w, h) {
+      try {
+        const c = this.canvas;
+        if (c && canvasWordsMap.has(c)) {
+          const gco = this.globalCompositeOperation || 'source-over';
+          const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
+          if (gco === 'source-over' && alpha >= 0.85 && isWhiteColor(this.fillStyle)) {
+            const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+            clearBand(c, x, y, w, h, m, getCtxState(this));
+            if (c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish();
+          }
+        }
+      } catch (_) {}
+      return origFillRect.apply(this, arguments);
+    };
+
+    const origFillText = proto.fillText;
+    proto.fillText = function (text, x, y, maxWidth) {
+      try {
+        const str = text == null ? '' : String(text);
+        const c = this.canvas;
+        const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
+        if (c && str.length > 0 && alpha >= 0.05 && !isWhiteColor(this.fillStyle)) {
+          const runs = ensureFreshCanvas(c, true);
+          const st = getCtxState(this);
+          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+          const scaleX = Math.hypot(m.a, m.b) || 1;
+          const scaleY = Math.hypot(m.c, m.d) || 1;
+          const fontStr = this.font || '15px Arial';
+          const fontSize = parseFontSize(fontStr);
+          const fullMetrics = this.measureText(str);
+          const ascent = fullMetrics.actualBoundingBoxAscent || fontSize * 0.82;
+          const descent = fullMetrics.actualBoundingBoxDescent || fontSize * 0.22;
+
+          const totalUserW = maxWidth !== undefined ? Math.min(fullMetrics.width, maxWidth) : fullMetrics.width;
+          const widthCompression = fullMetrics.width > 0 ? totalUserW / fullMetrics.width : 1;
+          const rawH = Math.max(fontSize * 1.15, ascent + descent) * scaleY;
+
+          let baseRawX = m.a * x + m.c * y + m.e;
+          if (this.textAlign === 'center') baseRawX -= (totalUserW * scaleX) / 2;
+          else if (this.textAlign === 'right' || this.textAlign === 'end') baseRawX -= totalUserW * scaleX;
+
+          const anchorY = m.b * x + m.d * y + m.f;
+          let rawY = anchorY - ascent * scaleY;
+          const tb = this.textBaseline || 'alphabetic';
+          if (tb === 'top' || tb === 'hanging') rawY = anchorY;
+          else if (tb === 'middle') rawY = anchorY - rawH / 2;
+          else if (tb === 'bottom' || tb === 'ideographic') rawY = anchorY - rawH;
+          const rawBaseY = rawY + ascent * scaleY;
+
+          // Strip invisible Unicode bidi control characters (\u202D LRO, \u202C PDF, zero-width spaces)
+          // that Google Docs wraps around EVERY fillText() line!
+          const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+          const tokenRe = /\S+/g;
+          let tm;
+          while ((tm = tokenRe.exec(str)) !== null) {
+            const rawToken = tm[0];
+            const word = rawToken.replace(BIDI_RE, '');
+            if (!word) continue;
+            const prefixW = tm.index > 0 ? this.measureText(str.slice(0, tm.index)).width * widthCompression : 0;
+            const wordW = this.measureText(word).width * widthCompression;
+            const rawX = baseRawX + prefixW * scaleX;
+            const rawW = Math.max(2, wordW * scaleX);
+
+            // If clipped completely outside the active clip rect, ignore!
+            if (st.curClip) {
+              if (
+                rawX + rawW <= st.curClip.left + 0.5 ||
+                rawX >= st.curClip.right - 0.5 ||
+                rawY + rawH <= st.curClip.top + 0.5 ||
+                rawY >= st.curClip.bottom - 0.5
+              ) {
+                continue;
+              }
+            }
+
+            // Only prune an old run if it is a true same-origin redraw (same X + same baseline + >=80% overlap) —
+            // NEVER prune kerning-adjacent glyphs like 'D'+'o', 'f'+'i', or 'l'+'i' on Retina displays!
+            for (let k = runs.length - 1; k >= Math.max(0, runs.length - 200); k--) {
+              const prev = runs[k];
+              if (Math.abs(prev.rawBaseY - rawBaseY) < Math.max(3, rawH * 0.28)) {
+                const sameOriginX = Math.abs(prev.rawX - rawX) <= Math.max(1.5, scaleX * 1.0);
+                if (!sameOriginX) continue;
+                const overlapW = Math.min(prev.rawX + prev.rawW, rawX + rawW) - Math.max(prev.rawX, rawX);
+                const minW = Math.min(prev.rawW, rawW);
+                if (overlapW > 0 && overlapW >= minW * 0.80) {
+                  runs.splice(k, 1);
+                }
+              }
+            }
+            if (runs.length > 10000) runs.splice(0, 5000);
+
+            runs.push({
+              text: word,
+              font: fontStr,
+              rawX,
+              rawY,
+              rawBaseY,
+              rawW,
+              rawH,
+              fontSize: fontSize * scaleY
+            });
+          }
+
+          if (c.classList && c.classList.contains('kix-canvas-tile-content')) {
+            schedulePublish();
+          }
+        }
+      } catch (_) {}
+      return origFillText.apply(this, arguments);
+    };
+
+    const origDrawImage = proto.drawImage;
+    proto.drawImage = function (image) {
+      try {
+        const dst = this.canvas;
+        const isCanvas =
+          image instanceof HTMLCanvasElement ||
+          (typeof OffscreenCanvas !== 'undefined' && image instanceof OffscreenCanvas);
+        if (dst && isCanvas && canvasWordsMap.has(image)) {
+          const srcRuns = canvasWordsMap.get(image);
+          if (srcRuns && srcRuns.length > 0) {
+            let sx = 0, sy = 0, sw = image.width, sh = image.height;
+            let dx = 0, dy = 0, dw = image.width, dh = image.height;
+            if (arguments.length === 3) { dx = arguments[1]; dy = arguments[2]; }
+            else if (arguments.length === 5) { dx = arguments[1]; dy = arguments[2]; dw = arguments[3]; dh = arguments[4]; }
+            else if (arguments.length >= 9) {
+              sx = arguments[1]; sy = arguments[2]; sw = arguments[3]; sh = arguments[4];
+              dx = arguments[5]; dy = arguments[6]; dw = arguments[7]; dh = arguments[8];
+            }
+
+            const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+            const scaleX = Math.hypot(m.a, m.b) || 1;
+            const scaleY = Math.hypot(m.c, m.d) || 1;
+            const st = getCtxState(this);
+            const rawDst = expandRectBounds(null, m, dx, dy, dw, dh);
+            const effDst = st.curClip ? intersectRect(rawDst, st.curClip) : rawDst;
+
+            const dstRuns = ensureFreshCanvas(dst, true).filter(r => {
+              if (!effDst) return true;
+              const ovX = Math.min(r.rawX + r.rawW, effDst.right) - Math.max(r.rawX, effDst.left);
+              const ovY = Math.min(r.rawY + r.rawH, effDst.bottom) - Math.max(r.rawY, effDst.top);
+              if (ovX <= 0 || ovY <= 0) return true;
+              return !(ovY >= r.rawH * 0.35 && ovX >= r.rawW * 0.25);
+            });
+
+            const rx = sw ? dw / sw : 1;
+            const ry = sh ? dh / sh : 1;
+            for (const r of srcRuns) {
+              if (r.rawX + r.rawW < sx || r.rawX > sx + sw || r.rawY + r.rawH < sy || r.rawY > sy + sh) continue;
+              const lx = dx + (r.rawX - sx) * rx;
+              const ly = dy + (r.rawY - sy) * ry;
+              const lw = r.rawW * rx;
+              const lh = r.rawH * ry;
+              const rawX = m.a * lx + m.c * ly + m.e;
+              const rawY = m.b * lx + m.d * ly + m.f;
+              const rawW = lw * scaleX;
+              const rawH = lh * scaleY;
+              if (effDst && (rawX + rawW <= effDst.left || rawX >= effDst.right || rawY + rawH <= effDst.top || rawY >= effDst.bottom)) {
+                continue;
+              }
+              dstRuns.push({
+                text: r.text,
+                font: r.font,
+                rawX,
+                rawY,
+                rawBaseY: rawY + rawH * 0.8,
+                rawW,
+                rawH,
+                fontSize: r.fontSize * ry * scaleY
+              });
+            }
+            canvasWordsMap.set(dst, dstRuns);
+            if (dst.classList && dst.classList.contains('kix-canvas-tile-content')) schedulePublish();
+          }
+        }
+      } catch (_) {}
+      return origDrawImage.apply(this, arguments);
+    };
+  }
+
+  patchContextProto(CanvasRenderingContext2D.prototype);
+  if (typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
+    patchContextProto(OffscreenCanvasRenderingContext2D.prototype);
+  }
+
+  function extractModelChunkText() {
+    const scripts = document.querySelectorAll('script');
+    const chunks = [];
+    for (const sc of scripts) {
+      const txt = sc.textContent || '';
+      const m = /\bDOCS_modelChunk\s*=\s*\{/.exec(txt);
+      if (!m) continue;
+      const startBrace = txt.indexOf('{', m.index);
+      let endIdx = txt.lastIndexOf('}');
+      while (endIdx > startBrace) {
+        try {
+          const parsed = JSON.parse(txt.slice(startBrace, endIdx + 1));
+          if (parsed && Array.isArray(parsed.parts)) {
+            for (const part of parsed.parts) {
+              for (const cmd of part.commands || []) {
+                if (cmd && cmd.ty === 'is' && typeof cmd.s === 'string' && typeof cmd.ibi === 'number') {
+                  chunks.push({ ibi: cmd.ibi, s: cmd.s });
+                }
+              }
+            }
+          }
+          break;
+        } catch (_) {
+          endIdx = txt.lastIndexOf('}', endIdx - 1);
+        }
+      }
+    }
+    if (!chunks.length) return '';
+    chunks.sort((a, b) => a.ibi - b.ibi);
+    let full = '', lastEnd = 1;
+    for (const ch of chunks) {
+      if (ch.ibi >= lastEnd) { full += ch.s; lastEnd = ch.ibi + ch.s.length; }
+    }
+    return full;
+  }
+
+  function buildVisiblePages() {
+    const canvases = Array.from(document.querySelectorAll('canvas.kix-canvas-tile-content'));
+    const pages = [];
+
+    for (const canvas of canvases) {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect || rect.width < 10 || rect.height < 10) continue;
+
+      const runs = ensureFreshCanvas(canvas, false);
+      const scaleX = canvas.width ? rect.width / canvas.width : 1;
+      const scaleY = canvas.height ? rect.height / canvas.height : 1;
+
+      const cssRuns = [];
+      for (const r of runs) {
+        if (!r.text) continue;
+        const x = r.rawX * scaleX;
+        const y = r.rawY * scaleY;
+        const w = Math.max(1, r.rawW * scaleX);
+        const h = Math.max(8, r.rawH * scaleY);
+        const baseY = r.rawBaseY * scaleY;
+        if (x < -20 || y < -20 || x > rect.width + 20 || y > rect.height + 20) continue;
+        cssRuns.push({ text: r.text, font: r.font, fontSize: r.fontSize * scaleY, x, y, w, h, baseY });
+      }
+
+      const dedup = [];
+      const seen = new Set();
+      for (let i = cssRuns.length - 1; i >= 0; i--) {
+        const r = cssRuns[i];
+        const key = `${Math.round(r.x / 1.5)}:${Math.round(r.baseY / 1.5)}:${r.text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        dedup.push(r);
+      }
+      dedup.reverse();
+
+      dedup.sort((a, b) => a.baseY - b.baseY || a.x - b.x);
+      const clusters = [];
+      for (const r of dedup) {
+        let cl = null;
+        for (let ci = clusters.length - 1; ci >= Math.max(0, clusters.length - 6); ci--) {
+          if (Math.abs(clusters[ci].baseY - r.baseY) <= Math.max(5, r.h * 0.45)) {
+            cl = clusters[ci];
+            break;
+          }
+        }
+        if (!cl) {
+          cl = { baseY: r.baseY, runs: [] };
+          clusters.push(cl);
+        }
+        cl.runs.push(r);
+      }
+
+      const lines = clusters.map(cl => {
+        cl.runs.sort((a, b) => a.x - b.x);
+        const words = [];
+        for (const r of cl.runs) {
+          const prev = words[words.length - 1];
+          const gap = prev ? r.x - (prev.x + prev.w) : Infinity;
+          const stitchThresh = Math.min(2.0, Math.max(1.2, (r.fontSize || 15) * 0.11));
+          if (prev && gap <= stitchThresh) {
+            prev.text += r.text;
+            const right = Math.max(prev.x + prev.w, r.x + r.w);
+            const bottom = Math.max(prev.y + prev.h, r.y + r.h);
+            prev.x = Math.min(prev.x, r.x);
+            prev.y = Math.min(prev.y, r.y);
+            prev.w = right - prev.x;
+            prev.h = bottom - prev.y;
+          } else {
+            words.push({
+              text: r.text,
+              x: r.x,
+              y: r.y,
+              w: r.w,
+              h: r.h
+            });
+          }
+        }
+        const minX = Math.min(...words.map(w => w.x));
+        const minY = Math.min(...words.map(w => w.y));
+        const maxR = Math.max(...words.map(w => w.x + w.w));
+        const maxB = Math.max(...words.map(w => w.y + w.h));
+        return {
+          text: words.map(w => w.text).join(' '),
+          font: cl.runs[0]?.font || '15px Arial',
+          fontSize: cl.runs[0]?.fontSize || 15,
+          x: minX,
+          y: minY,
+          w: maxR - minX,
+          h: maxB - minY,
+          baseY: cl.baseY,
+          words
+        };
+      }).filter(l => l.words.length > 0);
+
+      let linePitch = 28;
+      if (lines.length >= 2) {
+        const gaps = [];
+        for (let i = 1; i < lines.length; i++) {
+          const g = lines[i].baseY - lines[i - 1].baseY;
+          if (g > 12 && g < 60) gaps.push(g);
+        }
+        if (gaps.length) {
+          gaps.sort((a, b) => a - b);
+          linePitch = gaps[Math.floor(gaps.length / 2)];
+        }
+      }
+
+      if (!canvas.dataset.docmaticaUid) {
+        canvas.dataset.docmaticaUid = `dm-c-${nextCanvasUid++}`;
+      }
+
+      pages.push({
+        uid: canvas.dataset.docmaticaUid,
+        tileTopPx: getTileTopPx(canvas),
+        screenTop: rect.top,
+        width: rect.width,
+        height: rect.height,
+        linePitch,
+        lines
+      });
+    }
+
+    pages.sort((a, b) => a.screenTop - b.screenTop);
+    return pages;
+  }
+
+  let cachedInitialModelText = '';
+
+  function publishSnapshot() {
+    if (!cachedInitialModelText) {
+      cachedInitialModelText = extractModelChunkText();
+    }
+    const pages = buildVisiblePages();
+
+    window.postMessage(
+      {
+        __docmatica: true,
+        type: 'DOCMATICA_CANVAS_SNAPSHOT',
+        modelText: cachedInitialModelText,
+        pages,
+        ts: Date.now()
+      },
+      '*'
+    );
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || !ev.data.__docmatica) return;
+    if (ev.data.type === 'DOCMATICA_REQUEST_SNAPSHOT') publishSnapshot();
+  });
+
+  // Also observe DOM canvas swaps/mounts in the editor so newly mounted offscreen canvases publish immediately!
+  function bindCanvasDomObserver() {
+    if (typeof MutationObserver === 'undefined' || typeof document.querySelector !== 'function') return;
+    const root = document.querySelector('.kix-appview-editor') || document.body;
+    if (!root || root.__dmDomObserved) return;
+    root.__dmDomObserved = true;
+    new MutationObserver((muts) => {
+      for (const m of muts) {
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          for (const n of m.addedNodes) {
+            if (n.nodeType === 1 && (n.tagName === 'CANVAS' || (n.querySelector && n.querySelector('canvas.kix-canvas-tile-content')))) {
+              schedulePublish(35);
+              return;
+            }
+          }
+        }
+      }
+    }).observe(root, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      bindCanvasDomObserver();
+      setTimeout(publishSnapshot, 400);
+    });
+  } else {
+    bindCanvasDomObserver();
+    setTimeout(publishSnapshot, 200);
+  }
+  window.addEventListener('load', () => {
+    bindCanvasDomObserver();
+    setTimeout(publishSnapshot, 750);
+  });
+
+  window.__DOCMATICA_HOOK__ = {
+    publishSnapshot,
+    buildVisiblePages,
+    extractModelChunkText
+  };
+})();
