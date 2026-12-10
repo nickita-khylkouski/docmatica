@@ -126,7 +126,7 @@
       } else if (/^wc\s*:/i.test(trimmed)) {
         kind = 'meta'; label = 'Word Count';
       } else if (
-        /^#?\d+:/.test(trimmed) ||
+        /^(?:#\d+:|\d+:\s+[A-Z])/.test(trimmed) ||
         (trimmed.length < 70 && !/[.!?]\s+[A-Z]/.test(trimmed) && i < 3)
       ) {
         kind = 'header'; label = 'Header';
@@ -152,14 +152,14 @@
 
     // Estimate standard body left margin (e.g. 96px on an 816px page), excluding centered #1: title lines
     const wideLefts = flatLines
-      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^#?\d+:/.test(fl.line.text.trim()))
+      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^(?:#\d+:|\d+:\s+[A-Z])/.test(fl.line.text.trim()))
       .map(fl => fl.line.x)
       .sort((a, b) => a - b);
     const bodyLeftX = wideLefts.length
       ? wideLefts[Math.floor(wideLefts.length * 0.25)]
       : 96;
     const wideRights = flatLines
-      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^#?\d+:/.test(fl.line.text.trim()))
+      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^(?:#\d+:|\d+:\s+[A-Z])/.test(fl.line.text.trim()))
       .map(fl => fl.line.x + fl.line.w)
       .sort((a, b) => a - b);
     const bodyRightX = wideRights.length
@@ -194,7 +194,7 @@
       const isSourcesHeader = /^sources\s*:?$/i.test(txt) || /^works cited$/i.test(txt);
       if (isSourcesHeader) inSourcesSection = true;
       const isMeta = /^wc\s*:/i.test(txt) || isSourcesHeader;
-      const isTitleStart = /^#?\d+:/.test(txt);
+      const isTitleStart = /^(?:#\d+:|\d+:\s+[A-Z])/.test(txt);
       const isBullet = /^[-•]\s/.test(txt) || (/^https?:\/\//i.test(txt) && leftMargin < bodyLeftX + 24);
 
       // Running page headers (on Page 2+) and page-number footers must NOT interrupt a body
@@ -252,7 +252,7 @@
         const prevW = prev ? (prev.page.width || 816) : 816;
         const prevLM = prev ? prev.line.x : 0;
         const prevRM = prev ? prevW - (prev.line.x + prev.line.w) : 0;
-        const prevTitleStart = /^#?\d+:/.test(prevTxt);
+        const prevTitleStart = /^(?:#\d+:|\d+:\s+[A-Z])/.test(prevTxt);
         const curIsBodyFlushLeft = samePage && vGap <= linePitch * 1.4 && Math.abs(leftMargin - bodyLeftX) <= 16;
         const prevSymmetricCentered =
           prev &&
@@ -681,7 +681,7 @@
       const t = cp.text.trim();
       if (/^wc\s*:/i.test(t)) return 'meta';
       if (/^sources\s*:?$/i.test(t) || /^works cited$/i.test(t)) return 'header';
-      if (/^#?\d+:/.test(t)) return 'header';
+      if (/^(?:#\d+:|\d+:\s+[A-Z])/.test(t)) return 'header';
       if (cp.idx === 0 && cp.words.length <= 10 && !/[.!?]$/.test(t)) return 'header';
       if (/^[-•]\s|^https?:\/\//i.test(t)) return 'source';
       return 'body';
