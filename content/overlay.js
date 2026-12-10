@@ -826,6 +826,7 @@
     // 2. Render clean coalesced edit spans (red strikethroughs + pure-insertion cyan `+` ticks ONLY!)
     for (const ap of alignedParas) {
       const { canvasPara, targetPara, alignment, isDeleteBlock } = ap;
+      if (canvasPara.isPageChrome) continue;
       const words = canvasPara.words;
       const { slotGhosts, stats } = alignment;
 
@@ -1595,16 +1596,19 @@
   }
   document.addEventListener('keyup', scheduleCursorMoveRender, true);
 
-  let caretObserverBound = false;
+  let observedCaretEl = null;
+  let observedCursorWrapper = null;
+  let caretObserver = null;
   function bindCaretObserver() {
-    if (caretObserverBound) return;
     const caretEl = document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') || document.querySelector('.kix-cursor-caret');
     const cursorWrapper = (caretEl && caretEl.closest('.kix-cursor')) || document.querySelector('.kix-cursor');
-    if (cursorWrapper || caretEl) {
-      caretObserverBound = true;
-      const mo = new MutationObserver(scheduleCursorMoveRender);
-      if (cursorWrapper) mo.observe(cursorWrapper, { attributes: true, attributeFilter: ['style', 'class'] });
-      if (caretEl && caretEl !== cursorWrapper) mo.observe(caretEl, { attributes: true, attributeFilter: ['style', 'class'] });
+    if ((cursorWrapper || caretEl) && (caretEl !== observedCaretEl || cursorWrapper !== observedCursorWrapper)) {
+      if (caretObserver) caretObserver.disconnect();
+      observedCaretEl = caretEl;
+      observedCursorWrapper = cursorWrapper;
+      caretObserver = new MutationObserver(scheduleCursorMoveRender);
+      if (cursorWrapper) caretObserver.observe(cursorWrapper, { attributes: true, attributeFilter: ['style', 'class'] });
+      if (caretEl && caretEl !== cursorWrapper) caretObserver.observe(caretEl, { attributes: true, attributeFilter: ['style', 'class'] });
     }
   }
   bindCaretObserver();

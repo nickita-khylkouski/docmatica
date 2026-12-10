@@ -162,14 +162,17 @@
     const groups = [];
     let cur = null;
     let inSourcesSection = false;
+    const seenPageUids = [];
 
     for (let i = 0; i < flatLines.length; i++) {
       const fl = flatLines[i];
-      const prev = i > 0 ? flatLines[i - 1] : null;
       const line = fl.line;
       const pageW = fl.page.width || 816;
+      const pageH = fl.page.height || 1056;
       const linePitch = fl.page.linePitch || 30;
       const txt = line.text.trim();
+      if (!seenPageUids.includes(fl.page.uid)) seenPageUids.push(fl.page.uid);
+      const pageOrderIdx = seenPageUids.indexOf(fl.page.uid);
 
       const leftMargin = line.x;
       const rightMargin = pageW - (line.x + line.w);
@@ -186,6 +189,28 @@
       const isMeta = /^wc\s*:/i.test(txt) || isSourcesHeader;
       const isTitleStart = /^#?\d+:/.test(txt);
       const isBullet = /^[-•]\s/.test(txt) || (/^https?:\/\//i.test(txt) && leftMargin < bodyLeftX + 24);
+
+      // Running page headers (on Page 2+) and page-number footers must NOT interrupt a body
+      // paragraph that flows continuously across a page break!
+      const isRunningPageHeader =
+        pageOrderIdx > 0 &&
+        line.baseY < 92 &&
+        (isRightAligned || /^\d{1,3}$/.test(txt));
+      const isPageNumberFooter =
+        line.baseY > pageH - 85 &&
+        /^\d{1,3}$/.test(txt);
+      if (isRunningPageHeader || isPageNumberFooter) {
+        groups.push({
+          lines: [fl],
+          words: [],
+          isContinuationTop: false,
+          isPageChrome: true,
+          bodyLeftX
+        });
+        continue;
+      }
+
+      const prev = cur ? cur.lines[cur.lines.length - 1] : null;
 
       const isSymmetricCentered =
         !isMeta &&
@@ -272,10 +297,12 @@
       }
 
       if (startNew) {
+        const isOnLaterPage = (fl.page.tileTopPx || 0) > 200;
         cur = {
           lines: [fl],
           words: [],
-          isContinuationTop: i === 0 && !isIndented && !isCentered && !isRightAligned && !isMeta && !isBullet,
+          isContinuationTop: i === 0 && isOnLaterPage && line.baseY <= 170 && !isIndented && !isCentered && !isRightAligned && !isMeta && !isBullet,
+          isPageChrome: false,
           bodyLeftX
         };
         groups.push(cur);
@@ -283,6 +310,9 @@
         cur.lines.push(fl);
       }
     }
+
+    let lastNonChromeIdx = groups.length - 1;
+    while (lastNonChromeIdx >= 0 && groups[lastNonChromeIdx].isPageChrome) lastNonChromeIdx--;
 
     // Flatten exact word boxes per canvas paragraph
     return groups.map((g, gi) => {
@@ -306,13 +336,20 @@
       const text = words.map(w => w.text).join(' ');
       const lastLine = g.lines[g.lines.length - 1];
       const endsCleanly = /[.!?]["'\u201D\u2019]?$/.test(text.trim());
+      const nearPageBottom = lastLine.line.baseY >= (lastLine.page.height || 1056) - 160;
       return {
         idx: gi,
         text,
         words,
         lines: g.lines,
         isContinuationTop: g.isContinuationTop,
-        isTruncatedBottom: gi === groups.length - 1 && !endsCleanly && lastLine.line.w > (lastLine.page.width || 816) * 0.55,
+        isPageChrome: !!g.isPageChrome,
+        isTruncatedBottom:
+          !g.isPageChrome &&
+          gi === lastNonChromeIdx &&
+          nearPageBottom &&
+          !endsCleanly &&
+          lastLine.line.w > (lastLine.page.width || 816) * 0.55,
         bodyLeftX
       };
     });
@@ -634,6 +671,7 @@
     // For bottom-of-page or top-of-page partial paragraphs, also score against the matching prefix/suffix slice!
     const cands = [];
     for (const cp of canvasParas) {
+      if (cp.isPageChrome) continue;
       const cpKind = guessCanvasKind(cp);
       const isLastVis = cp.idx === canvasParas.length - 1;
       for (const tp of targetParas) {
@@ -664,6 +702,19 @@
     }
 
     const alignedParas = canvasParas.map(cp => {
+      if (cp.isPageChrome) {
+        // Running page headers/footers on Page 2+ are page chrome — leave them untouched (never red-delete!)
+        return {
+          canvasPara: cp,
+          targetPara: null,
+          alignment: {
+            wordStates: cp.words.map(() => 'matched'),
+            slotGhosts: Array.from({ length: cp.words.length + 1 }, () => []),
+            stats: { matched: 0, wrong: 0, missing: 0, totalTarget: 0 }
+          },
+          isDeleteBlock: false
+        };
+      }
       const m = cpToTp.get(cp.idx);
       if (!m) {
         // Pure unmatched paragraph (e.g. removed URL or removed paragraph -> all words wrong!)

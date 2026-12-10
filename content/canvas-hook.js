@@ -19,10 +19,12 @@
   const canvasWordsMap = new WeakMap();
   const canvasTileTopPx = new WeakMap();
   const ctxStateMap = new WeakMap();
+  const canvasToCtxMap = new WeakMap();
   const path2DBoundsMap = new WeakMap();
   let nextCanvasUid = 1;
 
   function getCtxState(ctx) {
+    if (ctx && ctx.canvas) canvasToCtxMap.set(ctx.canvas, ctx);
     let st = ctxStateMap.get(ctx);
     if (!st) {
       st = {
@@ -206,7 +208,11 @@
           enumerable: desc.enumerable,
           get: desc.get,
           set: function (val) {
-            try { canvasWordsMap.set(this, []); } catch (_) {}
+            try {
+              canvasWordsMap.set(this, []);
+              const ctx = canvasToCtxMap.get(this);
+              if (ctx) ctxStateMap.delete(ctx);
+            } catch (_) {}
             return desc.set.call(this, val);
           }
         });
@@ -231,13 +237,10 @@
       return;
     }
 
-    // Only wipe entire page when post-clip cleared area genuinely covers almost the whole canvas!
-    if (cw >= c.width * 0.75 && ch >= c.height * 0.65) {
-      canvasWordsMap.set(c, []);
-      return;
-    }
-
-    // Partial dirty-band clear: remove ONLY runs whose box substantially overlaps the clipped clear rect!
+    // Always use exact geometric overlap against the post-clip clear rect!
+    // Never use a height-ratio full-page wipe shortcut: when an edit on line 5-7 reflows
+    // the bottom 65-80% of a page, Google Docs clears ONLY that bottom band and never
+    // repaints the untouched lines above it!
     canvasWordsMap.set(
       c,
       runs.filter(r => {
@@ -450,14 +453,12 @@
             const rawX = baseRawX + prefixW * scaleX;
             const rawW = Math.max(2, wordW * scaleX);
 
-            // If clipped completely outside the active clip rect, ignore!
+            // Symmetric with clearBand(): only accept runs substantially inside the active clip rect
+            // so untouched neighbor lines grazing a dirty-band clip edge are neither cleared nor duplicated!
             if (st.curClip) {
-              if (
-                rawX + rawW <= st.curClip.left + 0.5 ||
-                rawX >= st.curClip.right - 0.5 ||
-                rawY + rawH <= st.curClip.top + 0.5 ||
-                rawY >= st.curClip.bottom - 0.5
-              ) {
+              const ovX = Math.min(rawX + rawW, st.curClip.right) - Math.max(rawX, st.curClip.left);
+              const ovY = Math.min(rawY + rawH, st.curClip.bottom) - Math.max(rawY, st.curClip.top);
+              if (ovX < rawW * 0.25 || ovY < rawH * 0.35) {
                 continue;
               }
             }
