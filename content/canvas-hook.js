@@ -95,6 +95,18 @@
           return pRect.apply(this, arguments);
         };
       }
+      const pRoundRect = Path2D.prototype.roundRect;
+      if (pRoundRect) {
+        Path2D.prototype.roundRect = function (x, y, w, h) {
+          try {
+            let b = path2DBoundsMap.get(this) || null;
+            b = expandBounds(b, x, y);
+            b = expandBounds(b, x + w, y + h);
+            path2DBoundsMap.set(this, b);
+          } catch (_) {}
+          return pRoundRect.apply(this, arguments);
+        };
+      }
       const pMoveTo = Path2D.prototype.moveTo;
       if (pMoveTo) {
         Path2D.prototype.moveTo = function (x, y) {
@@ -324,6 +336,18 @@
           st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
         } catch (_) {}
         return origRect.apply(this, arguments);
+      };
+    }
+
+    const origRoundRect = proto.roundRect;
+    if (origRoundRect) {
+      proto.roundRect = function (x, y, w, h) {
+        try {
+          const st = getCtxState(this);
+          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+          st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
+        } catch (_) {}
+        return origRoundRect.apply(this, arguments);
       };
     }
 
@@ -758,7 +782,7 @@
         modelText: cachedInitialModelText,
         pages,
         diag: {
-          hookVersion: '2.5.3',
+          hookVersion: '3.0.0',
           canvases: document.querySelectorAll('canvas.kix-canvas-tile-content').length,
           fillTextCalls: diagFillTextCalls,
           clippedOut: diagClippedOut

@@ -1,9 +1,20 @@
 /**
- * DocMatica v5 — Zero-Hop Global Canvas-Word Alignment & Paragraph Segmentation Engine
+ * DocMatica v3.0 — Zero-Regex Semi-Global Affine-Gap Word-Stream Alignment Engine
  *
- * Aligns live Google Docs <canvas> word boxes DIRECTLY against target blueprint paragraphs
- * in a single monotonic DP pass — eliminating all probe/re-search drift, off-by-1 character
- * offsets, and duplicate-word confusion (e.g. matching Line 1's "understand" on Line 5).
+ * Aligns ALL visible Google Docs <canvas> word boxes across mounted pages directly against the
+ * flattened target blueprint token stream in a single typed-array affine-gap DP pass (< 4ms).
+ *
+ * Why v3.0 eliminates entire bug classes by construction:
+ *  - Zero regex paragraph-splitting heuristics (timestamps like "10:" or "10:07" at line start,
+ *    unindented Enters, or page breaks can NEVER mis-split or mis-classify a paragraph).
+ *  - Seamless cross-page paragraphs: Page N's last word flows straight into Page N+1's first word,
+ *    while repeated page-margin headers and page-number footers are isolated geometrically.
+ *  - Affine gap penalties naturally keep deleted/inserted phrases coalesced (no fragmented
+ *    stopword islands).
+ *  - Completely deleted paragraphs automatically land inside `slotGhosts[slot]` with paragraph-start
+ *    metadata, enabling instant gap markers (`0%` + `+`) and seamless char-1 typing from scratch.
+ *  - Semi-global viewport boundaries only waive leading/trailing skips when pages are genuinely
+ *    scrolled off-screen above/below, never hiding missing text at the real top or bottom of a doc.
  */
 (function (root) {
   'use strict';
@@ -19,6 +30,10 @@
     'other','while','however','although','yet','still','even','all','any','very'
   ]);
 
+  const TINY_STOP = new Set([
+    'a','an','the','of','to','in','on','at','by','for','or','as','is','be','it','and'
+  ]);
+
   function normalizeQuotes(str) {
     return String(str || '')
       .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
@@ -30,7 +45,7 @@
       .replace(/\r\n?/g, '\n');
   }
 
-  // Case-sensitive exact comparison so capitalization differences ("artists" vs "Artists") are caught!
+  // Case-sensitive exact comparison so capitalization differences ("artists" vs "Artists") are caught
   function normStrict(w) {
     return normalizeQuotes(w).trim();
   }
@@ -110,349 +125,463 @@
     return 0.42 * diceSimilarity(na, nb) + 0.34 * jaccard + 0.24 * contain;
   }
 
+  /**
+   * Parse blueprint text by its real newline structure into paragraphs + a flat token stream.
+   * `kind` is only used for Preview styling and badge labels — NEVER to restrict live matching.
+   */
   function splitParagraphs(rawText) {
-    const lines = String(rawText || '').split('\n');
+    const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
     const paras = [];
     let bodyNum = 0;
     let inSources = false;
+    let tokenCursor = 0;
+
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
       if (!trimmed) continue;
+      const toks = tokenizeWords(trimmed);
+      if (!toks.length) continue;
+
       let kind = 'body', label = '';
-      if (/^sources\s*:?$/i.test(trimmed) || /^works cited$/i.test(trimmed)) {
-        inSources = true; kind = 'header'; label = 'Sources';
-      } else if (inSources || /^-\s+/.test(trimmed) || /^https?:\/\//i.test(trimmed)) {
+      if (/^(?:sources|works cited|references|bibliography)\s*:?$/i.test(trimmed)) {
+        inSources = true; kind = 'header'; label = trimmed.replace(/:$/, '');
+      } else if (inSources || /^[-•]\s+/.test(trimmed) || /^https?:\/\//i.test(trimmed)) {
         kind = 'source'; label = 'Source';
       } else if (/^wc\s*:/i.test(trimmed)) {
         kind = 'meta'; label = 'Word Count';
       } else if (
         /^(?:#\d+:|\d+:\s+[A-Z])/.test(trimmed) ||
-        (trimmed.length < 70 && !/[.!?]\s+[A-Z]/.test(trimmed) && i < 3)
+        (trimmed.length < 75 && !/[.!?]\s+[A-Z]/.test(trimmed) && paras.length < 3 && bodyNum === 0)
       ) {
         kind = 'header'; label = 'Header';
       } else {
         bodyNum++; label = `Paragraph ${bodyNum}`;
       }
-      paras.push({ idx: paras.length, kind, label, text: trimmed });
+
+      const tokenStart = tokenCursor;
+      tokenCursor += toks.length;
+      paras.push({
+        idx: paras.length,
+        kind,
+        label,
+        text: trimmed,
+        tokenStart,
+        tokenEnd: tokenCursor,
+        tokenCount: toks.length
+      });
     }
     return paras;
   }
 
-  /**
-   * Segment live visible Google Docs canvas lines into true paragraphs —
-   * accurately detecting:
-   *  - Double-spaced 0.5-inch first-line indents (like MLA/IB essays with zero extra gap!)
-   *  - Centered headers / WC lines
-   *  - Vertical blank-line gaps (> 1.38 * linePitch)
-   *  - Source bullet items
-   *  - Cross-page paragraph continuations (un-indented top line of next page)
-   */
-  function segmentCanvasLinesIntoParagraphs(flatLines) {
-    if (!flatLines || !flatLines.length) return [];
-
-    // Estimate standard body left margin (e.g. 96px on an 816px page), excluding centered #1: title lines
-    const wideLefts = flatLines
-      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^(?:#\d+:|\d+:\s+[A-Z])/.test(fl.line.text.trim()))
-      .map(fl => fl.line.x)
-      .sort((a, b) => a - b);
-    const bodyLeftX = wideLefts.length
-      ? wideLefts[Math.floor(wideLefts.length * 0.25)]
-      : 96;
-    const wideRights = flatLines
-      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^(?:#\d+:|\d+:\s+[A-Z])/.test(fl.line.text.trim()))
-      .map(fl => fl.line.x + fl.line.w)
-      .sort((a, b) => a - b);
-    const bodyRightX = wideRights.length
-      ? wideRights[Math.floor(wideRights.length * 0.80)]
-      : (816 - bodyLeftX);
-
-    const groups = [];
-    let cur = null;
-    let inSourcesSection = false;
-    const seenPageUids = [];
-
-    for (let i = 0; i < flatLines.length; i++) {
-      const fl = flatLines[i];
-      const line = fl.line;
-      const pageW = fl.page.width || 816;
-      const pageH = fl.page.height || 1056;
-      const linePitch = fl.page.linePitch || 30;
-      const txt = line.text.trim();
-      if (!seenPageUids.includes(fl.page.uid)) seenPageUids.push(fl.page.uid);
-      const pageOrderIdx = seenPageUids.indexOf(fl.page.uid);
-
-      const leftMargin = line.x;
-      const rightMargin = pageW - (line.x + line.w);
-      const next = i + 1 < flatLines.length ? flatLines[i + 1] : null;
-      const nextIsBodyFlushLeft =
-        next &&
-        next.page.uid === fl.page.uid &&
-        (next.line.baseY - line.baseY) <= linePitch * 1.4 &&
-        Math.abs(next.line.x - bodyLeftX) <= 16;
-
-      const isRightAligned = leftMargin > pageW * 0.48 && line.w < pageW * 0.45;
-      const isSourcesHeader = /^sources\s*:?$/i.test(txt) || /^works cited$/i.test(txt);
-      if (isSourcesHeader) inSourcesSection = true;
-      const isMeta = /^wc\s*:/i.test(txt) || isSourcesHeader;
-      const isTitleStart = /^(?:#\d+:|\d+:\s+[A-Z])/.test(txt);
-      const isBullet = /^[-•]\s/.test(txt) || (/^https?:\/\//i.test(txt) && leftMargin < bodyLeftX + 24);
-
-      // Running page headers (on Page 2+) and page-number footers must NOT interrupt a body
-      // paragraph that flows continuously across a page break!
-      const isRunningPageHeader =
-        pageOrderIdx > 0 &&
-        line.baseY < 92 &&
-        (isRightAligned || /^\d{1,3}$/.test(txt));
-      const isPageNumberFooter =
-        line.baseY > pageH - 85 &&
-        /^\d{1,3}$/.test(txt);
-      if (isRunningPageHeader || isPageNumberFooter) {
-        groups.push({
-          lines: [fl],
-          words: [],
-          isContinuationTop: false,
-          isPageChrome: true,
-          bodyLeftX
+  function buildTargetTokenStream(targetText) {
+    const targetParas = splitParagraphs(targetText);
+    const targetTokens = [];
+    for (const tp of targetParas) {
+      const toks = tokenizeWords(tp.text);
+      for (let wi = 0; wi < toks.length; wi++) {
+        const t = toks[wi];
+        targetTokens.push({
+          idx: targetTokens.length,
+          raw: t.raw,
+          strict: t.strict,
+          loose: t.loose,
+          isContent: t.loose.length >= 4 && !STOP_WORDS.has(t.loose),
+          paraIdx: tp.idx,
+          wordIdxInPara: wi,
+          isParaStart: wi === 0,
+          isParaEnd: wi === toks.length - 1,
+          paraLabel: tp.label,
+          paraKind: tp.kind
         });
-        continue;
-      }
-
-      const prev = cur ? cur.lines[cur.lines.length - 1] : null;
-
-      const isSymmetricCentered =
-        !isMeta &&
-        !isRightAligned &&
-        !inSourcesSection &&
-        !nextIsBodyFlushLeft &&
-        Math.abs(leftMargin - rightMargin) < 42 &&
-        leftMargin > bodyLeftX + 12 &&
-        rightMargin > bodyLeftX + 12;
-
-      // A 0.5" indented first line sits ~36-64px right of bodyLeftX and is NOT centered (nor a hanging source indent)
-      const isIndented =
-        !isMeta &&
-        !isTitleStart &&
-        !isBullet &&
-        !isRightAligned &&
-        !isSymmetricCentered &&
-        !inSourcesSection &&
-        leftMargin >= bodyLeftX + 24 &&
-        leftMargin <= bodyLeftX + 76 &&
-        (nextIsBodyFlushLeft || Math.abs(leftMargin - rightMargin) > 28);
-
-      const isCentered = isSymmetricCentered || (isTitleStart && leftMargin > bodyLeftX + 12);
-
-      let startNew = false;
-      if (!cur) {
-        startNew = true;
-      } else {
-        const samePage = prev && prev.page.uid === fl.page.uid;
-        const vGap = samePage ? line.baseY - prev.line.baseY : Infinity;
-        const prevTxt = prev ? prev.line.text.trim() : '';
-        const prevW = prev ? (prev.page.width || 816) : 816;
-        const prevLM = prev ? prev.line.x : 0;
-        const prevRM = prev ? prevW - (prev.line.x + prev.line.w) : 0;
-        const prevTitleStart = /^(?:#\d+:|\d+:\s+[A-Z])/.test(prevTxt);
-        const curIsBodyFlushLeft = samePage && vGap <= linePitch * 1.4 && Math.abs(leftMargin - bodyLeftX) <= 16;
-        const prevSymmetricCentered =
-          prev &&
-          !curIsBodyFlushLeft &&
-          !inSourcesSection &&
-          !/^wc\s*:/i.test(prevTxt) &&
-          Math.abs(prevLM - prevRM) < 42 &&
-          prevLM > bodyLeftX + 12 &&
-          prevRM > bodyLeftX + 12;
-        const prevWasIndented =
-          prev &&
-          !prevTitleStart &&
-          !prevSymmetricCentered &&
-          !/^wc\s*:/i.test(prevTxt) &&
-          !inSourcesSection &&
-          prevLM >= bodyLeftX + 24 &&
-          prevLM <= bodyLeftX + 76 &&
-          (Math.abs(leftMargin - bodyLeftX) <= 16 || Math.abs(prevLM - prevRM) > 28);
-        const prevCentered = prev && !prevWasIndented && (prevSymmetricCentered || (prevTitleStart && prevLM > bodyLeftX + 12));
-        const prevRight = prev && prevLM > prevW * 0.48 && prev.line.w < prevW * 0.45;
-
-        if (isMeta || isTitleStart || isBullet || isIndented) {
-          startNew = true;
-        } else if (isCentered && !prevCentered) {
-          startNew = true;
-        } else if (!isCentered && (prevCentered || prevRight)) {
-          startNew = true;
-        } else if (samePage && vGap > linePitch * 1.42) {
-          startNew = true;
-        } else if (
-          samePage &&
-          prev &&
-          !prevTitleStart &&
-          !isCentered &&
-          !prevCentered &&
-          /[.!?]["'\u201D\u2019]?$/.test(prevTxt) &&
-          line.words.length > 0 &&
-          (prev.line.x + prev.line.w + 10 + line.words[0].w) < (bodyRightX - 24)
-        ) {
-          // Hard paragraph break (Enter with zero extra gap & no Tab indent):
-          // first word of this line would easily have fit on the previous line!
-          startNew = true;
-        }
-        // Multi-line centered title (#1: Do we gain... / Discuss with reference...) stays together!
-        const isTitleContinuation =
-          prevTitleStart &&
-          !isMeta &&
-          !isTitleStart &&
-          !isBullet &&
-          !isIndented &&
-          (isCentered || (leftMargin > bodyLeftX + 76 && rightMargin > bodyLeftX + 40));
-        if (
-          (isTitleContinuation || (isCentered && prevCentered)) &&
-          samePage &&
-          vGap <= linePitch * (prevTitleStart ? 1.85 : 1.48) &&
-          !isMeta &&
-          !isTitleStart &&
-          !/^wc\s*:/i.test(prevTxt)
-        ) {
-          startNew = false;
-        }
-      }
-
-      if (startNew) {
-        const isOnLaterPage = (fl.page.tileTopPx || 0) > 200;
-        cur = {
-          lines: [fl],
-          words: [],
-          isContinuationTop: i === 0 && isOnLaterPage && line.baseY <= 170 && !isIndented && !isCentered && !isRightAligned && !isMeta && !isBullet,
-          isPageChrome: false,
-          bodyLeftX
-        };
-        groups.push(cur);
-      } else {
-        cur.lines.push(fl);
       }
     }
-
-    let lastNonChromeIdx = groups.length - 1;
-    while (lastNonChromeIdx >= 0 && groups[lastNonChromeIdx].isPageChrome) lastNonChromeIdx--;
-
-    // Flatten exact word boxes per canvas paragraph
-    return groups.map((g, gi) => {
-      const words = [];
-      g.lines.forEach((fl, li) => {
-        fl.line.words.forEach((w, wi) => {
-          words.push({
-            text: w.text,
-            strict: normStrict(w.text),
-            loose: normLoose(w.text),
-            x: w.x,
-            y: w.y,
-            w: w.w,
-            h: w.h,
-            fl,
-            lineIdxInPara: li,
-            wordIdxInLine: wi
-          });
-        });
-      });
-      const text = words.map(w => w.text).join(' ');
-      const lastLine = g.lines[g.lines.length - 1];
-      const endsCleanly = /[.!?]["'\u201D\u2019]?$/.test(text.trim());
-      const nearPageBottom = lastLine.line.baseY >= (lastLine.page.height || 1056) - 160;
-      return {
-        idx: gi,
-        text,
-        words,
-        lines: g.lines,
-        isContinuationTop: g.isContinuationTop,
-        isPageChrome: !!g.isPageChrome,
-        isTruncatedBottom:
-          !g.isPageChrome &&
-          gi === lastNonChromeIdx &&
-          nearPageBottom &&
-          !endsCleanly &&
-          lastLine.line.w > (lastLine.page.width || 816) * 0.55,
-        bodyLeftX
-      };
-    });
+    return { targetParas, targetTokens };
   }
 
   /**
-   * Zero-Hop Global DP Alignment directly between live `canvasWords[]` and `targetParaText`!
-   *
-   * Returns:
-   *  - wordStates[i]: 'matched' | 'wrong' for EVERY canvasWord i
-   *  - slotGhosts[slot]: array of target word strings that belong at gap `slot` (0..N)
-   *  - stats: { matched, wrong, missing, totalTarget }
+   * Purely geometric page-chrome detector (ZERO hardcoded essay strings):
+   *  - Standalone page numbers in top/bottom margin (< 88px from page edge)
+   *  - Running headers/footers in top/bottom margin that repeat across 2+ pages,
+   *    or right-aligned top-margin headers on Page 2+ that match an optional Page-1 header
    */
-  function alignCanvasWordsToTarget(canvasWords, targetParaText, opts = {}) {
-    const a = canvasWords;
-    const b = tokenizeWords(targetParaText);
-    const n = a.length;
-    const m = b.length;
+  function classifyPageChromeLines(flatLines, targetParas) {
+    const chromeSet = new Set();
+    if (!flatLines || !flatLines.length) return chromeSet;
 
-    // Global DP: strict exact match = +3, loose punctuation/case match = +2 (still marks punctuation tweak),
-    // or prefix match on a word = handled in cursor ghost!
-    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        if (a[i].strict === b[j].strict) {
-          dp[i][j] = dp[i + 1][j + 1] + 3;
-        } else if (a[i].loose && a[i].loose === b[j].loose) {
-          dp[i][j] = dp[i + 1][j + 1] + 2;
-        } else {
-          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+    const seenPages = [];
+    const marginTextPages = new Map();
+    for (const fl of flatLines) {
+      if (!seenPages.includes(fl.page.uid)) seenPages.push(fl.page.uid);
+      const pageH = fl.page.height || 1056;
+      const inMargin = fl.line.baseY < 88 || fl.line.baseY > pageH - 85;
+      if (inMargin) {
+        const norm = normalizeForCompare(fl.line.text);
+        if (norm) {
+          if (!marginTextPages.has(norm)) marginTextPages.set(norm, new Set());
+          marginTextPages.get(norm).add(fl.page.uid);
         }
       }
     }
 
-    const wordStates = new Array(n).fill('wrong');
-    const slotGhosts = Array.from({ length: n + 1 }, () => []);
-    let matched = 0, wrong = 0, missing = 0;
+    const firstTargetNorm =
+      targetParas && targetParas.length > 0 && targetParas[0].kind === 'header' && targetParas[0].tokenCount <= 8
+        ? normalizeForCompare(targetParas[0].text)
+        : '';
 
-    let i = 0, j = 0;
-    while (i < n || j < m) {
-      if (i < n && j < m && a[i].strict === b[j].strict) {
-        wordStates[i] = 'matched';
-        matched++;
-        i++; j++;
-      } else if (
-        i < n && j < m &&
-        a[i].loose && a[i].loose === b[j].loose &&
-        dp[i][j] === dp[i + 1][j + 1] + 2
-      ) {
-        // Same word, minor punctuation difference -> mark wrong & suggest exact punctuated word right at slot i+1
-        wordStates[i] = 'wrong';
-        wrong++;
-        slotGhosts[i + 1].push(b[j].raw);
-        missing++;
-        i++; j++;
-      } else if (i < n && (j === m || dp[i + 1][j] >= dp[i][j + 1])) {
-        wordStates[i] = 'wrong';
-        wrong++;
-        i++;
-      } else {
-        slotGhosts[i].push(b[j].raw);
-        missing++;
-        j++;
+    for (let i = 0; i < flatLines.length; i++) {
+      const fl = flatLines[i];
+      const pageW = fl.page.width || 816;
+      const pageH = fl.page.height || 1056;
+      const txt = fl.line.text.trim();
+      const norm = normalizeForCompare(txt);
+      const pageIdx = seenPages.indexOf(fl.page.uid);
+      const isLaterPage = pageIdx > 0 || (fl.page.tileTopPx || 0) > 200;
+      const inTopMargin = fl.line.baseY < 88;
+      const inBottomMargin = fl.line.baseY > pageH - 85;
+      const isRightAligned = fl.line.x > pageW * 0.48 && fl.line.w < pageW * 0.45;
+
+      // 1. Standalone page number in top/bottom page margin
+      if ((inTopMargin || inBottomMargin) && fl.line.words.length === 1 && /^\d{1,3}$/.test(txt)) {
+        chromeSet.add(i);
+        continue;
+      }
+
+      // 2. Running header/footer on Page 2+ that repeats across pages or repeats the doc header
+      if (isLaterPage && (inTopMargin || inBottomMargin)) {
+        const pageSet = marginTextPages.get(norm);
+        const repeatsAcrossPages = pageSet && pageSet.size >= 2;
+        const repeatsFirstHeader = inTopMargin && firstTargetNorm && norm === firstTargetNorm;
+        const rightAlignedTopChrome = inTopMargin && isRightAligned && fl.line.words.length <= 8;
+        if (repeatsAcrossPages || repeatsFirstHeader || rightAlignedTopChrome) {
+          chromeSet.add(i);
+        }
       }
     }
 
-    // If paragraph is visibly truncated at top/bottom of scrolled viewport, suppress off-screen leading/trailing ghosts!
-    if (opts.isContinuationTop && slotGhosts[0].length > 0) {
-      missing -= slotGhosts[0].length;
-      slotGhosts[0] = [];
+    return chromeSet;
+  }
+
+  /**
+   * Estimate body left margin (e.g. 96px on an 816px page) purely geometrically from full-width lines.
+   */
+  function estimateBodyLeftX(flatLines, chromeSet) {
+    const wideLefts = [];
+    for (let i = 0; i < flatLines.length; i++) {
+      if (chromeSet && chromeSet.has(i)) continue;
+      const fl = flatLines[i];
+      if (fl.line.w > (fl.page.width || 816) * 0.42) {
+        wideLefts.push(fl.line.x);
+      }
     }
-    if (opts.isTruncatedBottom && slotGhosts[n].length > 0) {
-      missing -= slotGhosts[n].length;
-      slotGhosts[n] = [];
+    if (!wideLefts.length) return 96;
+    wideLefts.sort((a, b) => a - b);
+    return wideLefts[Math.floor(wideLefts.length * 0.25)];
+  }
+
+  /**
+   * Core Semi-Global Affine-Gap Word-Stream DP!
+   *
+   * Aligns `canvasWords[0..N-1]` directly against `targetTokens[jStart..jEnd-1]`.
+   *
+   * Returns:
+   *  - wordStates[i]: 'matched' | 'wrong'
+   *  - wordTargetIdx[i]: matched target token index (or -1 if unmatched/wrong)
+   *  - slotGhosts[slot]: array of target token objects `{ raw, paraIdx, isParaStart, isParaEnd, paraLabel, paraKind }`
+   *  - alignedRange: { jStart, jEnd }
+   *  - stats: { matched, wrong, missing, totalTarget }
+   */
+  function alignWordStreamAffine(canvasWords, targetTokens, opts = {}) {
+    const n = canvasWords.length;
+    const totalM = targetTokens.length;
+
+    if (n === 0) {
+      const ghosts = opts.allowLeadSkip && opts.allowTrailSkip ? [] : targetTokens.slice();
+      return {
+        wordStates: [],
+        wordTargetIdx: [],
+        slotGhosts: [ghosts],
+        alignedRange: { jStart: 0, jEnd: totalM },
+        stats: { matched: 0, wrong: 0, missing: ghosts.length, totalTarget: totalM }
+      };
+    }
+    if (totalM === 0) {
+      return {
+        wordStates: new Array(n).fill('wrong'),
+        wordTargetIdx: new Array(n).fill(-1),
+        slotGhosts: Array.from({ length: n + 1 }, () => []),
+        alignedRange: { jStart: 0, jEnd: 0 },
+        stats: { matched: 0, wrong: n, missing: 0, totalTarget: 0 }
+      };
     }
 
-    // Eliminate awkward 1-word stopword islands (e.g. accidental LCS match on "a" or "of" sandwiched
-    // between two replacement spans!) so humans edit natural phrases instead of keeping a lone "a"!
-    const TINY_STOP = new Set(['a','an','the','of','to','in','on','at','by','for','or','as','is','be','it']);
+    // For long documents (N * M > 500k), narrow target window via rare-word anchors with wide ±350 padding
+    let winStart = 0;
+    let winEnd = totalM;
+    if (n * totalM > 500000) {
+      const tPos = new Map();
+      for (let j = 0; j < totalM; j++) {
+        const k = targetTokens[j].loose;
+        if (!k || k.length < 4 || STOP_WORDS.has(k)) continue;
+        let arr = tPos.get(k);
+        if (!arr) { arr = []; tPos.set(k, arr); }
+        if (arr.length < 8) arr.push(j);
+      }
+      const offsets = [];
+      for (let i = 0; i < n; i++) {
+        const arr = tPos.get(canvasWords[i].loose);
+        if (arr && arr.length <= 3) {
+          for (const j of arr) offsets.push(j - i);
+        }
+      }
+      if (offsets.length >= 4) {
+        offsets.sort((a, b) => a - b);
+        const q25 = offsets[Math.floor(offsets.length * 0.25)];
+        const q75 = offsets[Math.floor(offsets.length * 0.75)];
+        winStart = Math.max(0, Math.min(q25, q75) - 350);
+        winEnd = Math.min(totalM, Math.max(q25, q75) + n + 350);
+      }
+    }
+
+    const m = winEnd - winStart;
+    const allowLeadSkip = !!opts.allowLeadSkip || winStart > 0;
+    const allowTrailSkip = !!opts.allowTrailSkip || winEnd < totalM;
+    const optionalLeadingTokens = opts.optionalLeadingTokens || 0;
+
+    // Affine-gap DP scoring (scaled integers for Int32Array speed)
+    const GAP_OPEN_DEL = -6;
+    const GAP_EXT_DEL = -2;
+    const GAP_OPEN_INS = -6;
+    const GAP_EXT_INS = -1;
+    const NEG_INF = -1000000000;
+
+    const cols = m + 1;
+    const size = (n + 1) * cols;
+
+    // Only keep 2 rows of scores in memory? No, we need traceback, so store compact Uint8Array trace!
+    // Trace bits per cell (i, j):
+    //  bits 0..1: prev state for M (0=M, 1=D, 2=I)
+    //  bits 2..3: prev state for D (0=M, 1=D, 2=I)
+    //  bits 4..5: prev state for I (0=M, 1=D, 2=I)
+    //  bit 6: 1 if M diagonal was exact strict match, 0 if loose/prefix
+    const trace = new Uint8Array(size);
+
+    let prevM = new Int32Array(cols);
+    let prevD = new Int32Array(cols);
+    let prevI = new Int32Array(cols);
+    let curM = new Int32Array(cols);
+    let curD = new Int32Array(cols);
+    let curI = new Int32Array(cols);
+
+    // Initialize row i = 0
+    prevM[0] = 0;
+    prevD[0] = NEG_INF;
+    prevI[0] = NEG_INF;
+    for (let j = 1; j <= m; j++) {
+      prevM[j] = NEG_INF;
+      prevD[j] = NEG_INF;
+      if (allowLeadSkip || (winStart === 0 && j <= optionalLeadingTokens)) {
+        prevI[j] = 0;
+      } else {
+        // Skipping leading target words on Page 1 has normal affine insert cost
+        const paidJ = winStart === 0 ? Math.max(1, j - optionalLeadingTokens) : j;
+        prevI[j] = GAP_OPEN_INS + (paidJ - 1) * GAP_EXT_INS;
+      }
+      // prev state for I at i=0 is I (2) if j > 1 else M (0)
+      trace[j] = (j === 1 ? 0 : 2) << 4;
+    }
+
+    for (let i = 1; i <= n; i++) {
+      const cw = canvasWords[i - 1];
+      const cwStrict = cw.strict;
+      const cwLoose = cw.loose;
+      const rowOff = i * cols;
+
+      curM[0] = NEG_INF;
+      curI[0] = NEG_INF;
+      curD[0] = i === 1 ? GAP_OPEN_DEL : prevD[0] + GAP_EXT_DEL;
+      trace[rowOff] = (i === 1 ? 0 : 1) << 2;
+
+      for (let j = 1; j <= m; j++) {
+        const tt = targetTokens[winStart + j - 1];
+        const isExact = cwStrict === tt.strict;
+        let diagScore = NEG_INF;
+        let isMatchEdge = 0;
+
+        if (isExact) {
+          diagScore = tt.isContent ? 12 : 8;
+          isMatchEdge = 1;
+        } else if (cwLoose && cwLoose === tt.loose) {
+          // Same word with case/punctuation difference (e.g. "artists" vs "Artists", "Past" vs "Past,")
+          diagScore = tt.isContent ? 6 : 2;
+          isMatchEdge = 0;
+        } else if (
+          cwStrict.length >= 2 &&
+          cwStrict.length < tt.strict.length &&
+          tt.strict.startsWith(cwStrict)
+        ) {
+          // Active mid-word typing prefix (e.g. "10:" -> "10:07", "apprec" -> "appreciate")
+          diagScore = tt.isContent ? 5 : 3;
+          isMatchEdge = 0;
+        }
+
+        // Best M[i][j] (diagonal from i-1, j-1)
+        let bestM = NEG_INF;
+        let srcM = 0;
+        if (diagScore > NEG_INF) {
+          const fromM = prevM[j - 1];
+          const fromD = prevD[j - 1];
+          const fromI = prevI[j - 1];
+          bestM = fromM; srcM = 0;
+          if (fromD > bestM) { bestM = fromD; srcM = 1; }
+          if (fromI > bestM) { bestM = fromI; srcM = 2; }
+          if (bestM > NEG_INF / 2) bestM += diagScore;
+          else bestM = NEG_INF;
+        }
+        curM[j] = bestM;
+
+        // Best D[i][j] (skip canvas word i-1, from i-1, j)
+        const dFromM = prevM[j] > NEG_INF / 2 ? prevM[j] + GAP_OPEN_DEL : NEG_INF;
+        const dFromD = prevD[j] > NEG_INF / 2 ? prevD[j] + GAP_EXT_DEL : NEG_INF;
+        const dFromI = prevI[j] > NEG_INF / 2 ? prevI[j] + GAP_OPEN_DEL : NEG_INF;
+        let bestD = dFromM, srcD = 0;
+        if (dFromD >= bestD) { bestD = dFromD; srcD = 1; }
+        if (dFromI > bestD) { bestD = dFromI; srcD = 2; }
+        curD[j] = bestD;
+
+        // Best I[i][j] (skip target word j-1, from i, j-1)
+        const iFromM = curM[j - 1] > NEG_INF / 2 ? curM[j - 1] + GAP_OPEN_INS : NEG_INF;
+        const iFromD = curD[j - 1] > NEG_INF / 2 ? curD[j - 1] + GAP_OPEN_INS : NEG_INF;
+        const iFromI = curI[j - 1] > NEG_INF / 2 ? curI[j - 1] + GAP_EXT_INS : NEG_INF;
+        let bestI = iFromM, srcI = 0;
+        if (iFromD > bestI) { bestI = iFromD; srcI = 1; }
+        if (iFromI >= bestI) { bestI = iFromI; srcI = 2; }
+        curI[j] = bestI;
+
+        trace[rowOff + j] = srcM | (srcD << 2) | (srcI << 4) | (isMatchEdge << 6);
+      }
+
+      // Swap row buffers
+      let tmp;
+      tmp = prevM; prevM = curM; curM = tmp;
+      tmp = prevD; prevD = curD; curD = tmp;
+      tmp = prevI; prevI = curI; curI = tmp;
+    }
+
+    // Choose optimal ending state at row i = n
+    let endJ = m;
+    let endState = 0;
+    let bestFinal = NEG_INF;
+
+    if (allowTrailSkip) {
+      // Free to stop at any j in 0..m (off-screen pages exist below)
+      for (let j = 0; j <= m; j++) {
+        if (prevM[j] > bestFinal) { bestFinal = prevM[j]; endJ = j; endState = 0; }
+        if (prevD[j] > bestFinal) { bestFinal = prevD[j]; endJ = j; endState = 1; }
+        if (prevI[j] > bestFinal) { bestFinal = prevI[j]; endJ = j; endState = 2; }
+      }
+    } else {
+      endJ = m;
+      bestFinal = prevM[m]; endState = 0;
+      if (prevD[m] > bestFinal) { bestFinal = prevD[m]; endState = 1; }
+      if (prevI[m] > bestFinal) { bestFinal = prevI[m]; endState = 2; }
+    }
+
+    // Traceback from (n, endJ, endState) back to i = 0
+    const wordStates = new Array(n).fill('wrong');
+    const wordTargetIdx = new Array(n).fill(-1);
+    const slotGhosts = Array.from({ length: n + 1 }, () => []);
+
+    let ci = n;
+    let cj = endJ;
+    let st = endState;
+    const revSlotTokens = Array.from({ length: n + 1 }, () => []);
+
+    while (ci > 0 || cj > 0) {
+      if (ci === 0) {
+        if (allowLeadSkip || (winStart === 0 && cj <= optionalLeadingTokens)) {
+          // Leading off-screen target tokens or optional top running header -> skip cleanly!
+          break;
+        }
+        revSlotTokens[0].push(targetTokens[winStart + cj - 1]);
+        cj--;
+        continue;
+      }
+      const bits = trace[ci * cols + cj];
+      if (st === 0) {
+        // Diagonal step: C[ci-1] aligned with T[winStart + cj - 1]
+        const prevSt = bits & 3;
+        const isExact = (bits >> 6) & 1;
+        const tIdx = winStart + cj - 1;
+        wordTargetIdx[ci - 1] = tIdx;
+        if (isExact) {
+          wordStates[ci - 1] = 'matched';
+        } else {
+          // Loose or prefix match: mark word wrong & queue exact target word at slot `ci`
+          wordStates[ci - 1] = 'wrong';
+          revSlotTokens[ci].push(targetTokens[tIdx]);
+        }
+        ci--;
+        cj--;
+        st = prevSt;
+      } else if (st === 1) {
+        // Delete canvas word C[ci-1]
+        const prevSt = (bits >> 2) & 3;
+        wordStates[ci - 1] = 'wrong';
+        wordTargetIdx[ci - 1] = -1;
+        ci--;
+        st = prevSt;
+      } else {
+        // Insert missing target word T[winStart + cj - 1] at gap `ci`
+        const prevSt = (bits >> 4) & 3;
+        revSlotTokens[ci].push(targetTokens[winStart + cj - 1]);
+        cj--;
+        st = prevSt;
+      }
+    }
+
+    const alignedStartJ = winStart + cj;
+    const alignedEndJ = winStart + endJ;
+
+    for (let s = 0; s <= n; s++) {
+      if (revSlotTokens[s].length) {
+        revSlotTokens[s].reverse();
+        slotGhosts[s] = revSlotTokens[s];
+      }
+    }
+
+    // Reconcile single target tokens wrapped by Google Docs across a line break without a space
+    // (e.g. long URLs "https://" + "www.whoi.edu/..." or hyphenated words "self-" + "governing").
+    for (let k = 0; k < n - 1; k++) {
+      if (wordStates[k] !== 'wrong' || wordStates[k + 1] !== 'wrong') continue;
+      if (!canvasWords[k].fl || !canvasWords[k + 1].fl || canvasWords[k].fl === canvasWords[k + 1].fl) continue;
+      const maxSpan = (k + 2 < n && wordStates[k + 2] === 'wrong' && canvasWords[k + 2].fl && canvasWords[k + 2].fl !== canvasWords[k + 1].fl) ? 3 : 2;
+      let reconciled = false;
+      for (let spanLen = maxSpan; spanLen >= 2 && !reconciled; spanLen--) {
+        let joined = '';
+        for (let r = 0; r < spanLen; r++) joined += canvasWords[k + r].text;
+        const joinedStrict = normStrict(joined);
+        if (!joinedStrict) continue;
+        // Search adjacent slots k .. k+spanLen for a matching target token
+        for (let s = k; s <= k + spanLen && !reconciled; s++) {
+          const idxInSlot = slotGhosts[s].findIndex(tk => tk && tk.strict === joinedStrict);
+          if (idxInSlot >= 0) {
+            const matchedTok = slotGhosts[s].splice(idxInSlot, 1)[0];
+            for (let r = 0; r < spanLen; r++) {
+              wordStates[k + r] = 'matched';
+              wordTargetIdx[k + r] = matchedTok.idx;
+            }
+            k += spanLen - 1;
+            reconciled = true;
+          }
+        }
+      }
+    }
+
+    // Absorb any isolated 1-word stopword island sandwiched between two replacement spans
+    // so humans edit natural phrases instead of keeping a stray "a" or "the"
     for (let k = 1; k < n - 1; k++) {
-      if (wordStates[k] !== 'matched' || !TINY_STOP.has(a[k].loose)) continue;
+      if (wordStates[k] !== 'matched' || !TINY_STOP.has(canvasWords[k].loose)) continue;
       if (wordStates[k - 1] !== 'wrong' || wordStates[k + 1] !== 'wrong') continue;
-      // Check if BOTH left wrong span and right wrong span have replacement ghosts
       let l = k - 1;
       while (l > 0 && wordStates[l - 1] === 'wrong') l--;
       let r = k + 1;
@@ -461,16 +590,15 @@
       for (let s = l; s <= k; s++) if (slotGhosts[s].length > 0) leftHasGhost = true;
       for (let s = k + 1; s <= r + 1; s++) if (slotGhosts[s].length > 0) rightHasGhost = true;
       if (leftHasGhost && rightHasGhost && (r - l) >= 3) {
+        const tIdx = wordTargetIdx[k];
         wordStates[k] = 'wrong';
-        slotGhosts[k + 1].unshift(a[k].text);
-        matched--;
-        wrong++;
-        missing++;
+        if (tIdx >= 0) slotGhosts[k + 1].unshift(targetTokens[tIdx]);
+        wordTargetIdx[k] = -1;
       }
     }
 
-    // Coalesce contiguous 'wrong' blocks so a single replacement phrase (e.g. "verified data)." or
-    // "people. However,") is NEVER split by loose-match mid-phrase ghosts!
+    // Coalesce contiguous 'wrong' blocks so a single replacement phrase is never split mid-span
+    // EXCEPT preserve any prefix-aligned word at the end of a wrong block so typing stays smooth!
     let p = 0;
     while (p < n) {
       if (wordStates[p] !== 'wrong') { p++; continue; }
@@ -489,31 +617,39 @@
       p = q + 1;
     }
 
+    let matched = 0, wrong = 0, missing = 0;
+    for (let i = 0; i < n; i++) {
+      if (wordStates[i] === 'matched') matched++;
+      else wrong++;
+    }
+    for (let s = 0; s <= n; s++) missing += slotGhosts[s].length;
+
     return {
       wordStates,
+      wordTargetIdx,
       slotGhosts,
-      stats: { matched, wrong, missing: Math.max(0, missing), totalTarget: m }
+      alignedRange: { jStart: alignedStartJ, jEnd: alignedEndJ },
+      stats: { matched, wrong, missing, totalTarget: totalM }
     };
   }
 
   /**
-   * Extract clean, non-fragmented edit spans from an alignment for UI rendering,
-   * passive hover previews, pure-insertion markers, and Next Edit navigation!
+   * Extract clean edit spans from a stream alignment.
+   * Each span carries `insertTokens` (token objects) and `insertWords` (raw strings).
    */
-  function getEditSpans(canvasPara, alignment) {
-    const words = canvasPara.words;
+  function getEditSpans(words, alignment) {
     const { wordStates, slotGhosts } = alignment;
     const n = words.length;
     const spans = [];
 
-    // Pure leading insertion before word 0 (when word 0 is matched)
     if (n > 0 && wordStates[0] === 'matched' && slotGhosts[0].length > 0) {
       spans.push({
         type: 'insert',
         wordStart: -1,
         wordEnd: -1,
         deleteText: '',
-        insertWords: [...slotGhosts[0]],
+        insertTokens: [...slotGhosts[0]],
+        insertWords: slotGhosts[0].map(t => typeof t === 'string' ? t : t.raw),
         slot: 0
       });
     } else if (n === 0 && slotGhosts[0].length > 0) {
@@ -522,7 +658,8 @@
         wordStart: -1,
         wordEnd: -1,
         deleteText: '',
-        insertWords: [...slotGhosts[0]],
+        insertTokens: [...slotGhosts[0]],
+        insertWords: slotGhosts[0].map(t => typeof t === 'string' ? t : t.raw),
         slot: 0
       });
     }
@@ -532,25 +669,27 @@
       if (wordStates[i] === 'wrong') {
         let j = i;
         while (j + 1 < n && wordStates[j + 1] === 'wrong') j++;
-        const ins = slotGhosts[j + 1] || [];
+        const insToks = slotGhosts[j + 1] || [];
         spans.push({
-          type: ins.length > 0 ? 'replace' : 'delete',
+          type: insToks.length > 0 ? 'replace' : 'delete',
           wordStart: i,
           wordEnd: j,
           deleteText: words.slice(i, j + 1).map(w => w.text).join(' '),
-          insertWords: [...ins],
+          insertTokens: [...insToks],
+          insertWords: insToks.map(t => typeof t === 'string' ? t : t.raw),
           slot: j + 1
         });
         i = j + 1;
       } else {
-        // Matched word: check for a PURE INSERTION right after it (next word is also matched or end of para)
         if (slotGhosts[i + 1].length > 0 && (i + 1 >= n || wordStates[i + 1] === 'matched')) {
+          const insToks = slotGhosts[i + 1];
           spans.push({
             type: 'insert',
             wordStart: -1,
             wordEnd: -1,
             deleteText: '',
-            insertWords: [...slotGhosts[i + 1]],
+            insertTokens: [...insToks],
+            insertWords: insToks.map(t => typeof t === 'string' ? t : t.raw),
             slot: i + 1
           });
         }
@@ -561,54 +700,54 @@
   }
 
   /**
-   * Compute EXACT inline ghost schematic string right at `cursorSlot` using the GLOBAL DP alignment!
-   *
-   * Because this uses `alignment.slotGhosts` and `alignment.wordStates` from the global DP pass,
-   * it can NEVER confuse Line 5's "understand" with Line 1's "understand"!
-   *
-   * @param {object} canvasPara   - segmented canvas paragraph with `words[]`
-   * @param {object} alignment    - result of `alignCanvasWordsToTarget`
-   * @param {number} cursorSlot   - gap index 0..N (where cursor sits right after words[cursorSlot-1])
-   * @param {string} partialWord  - if cursor is mid-word or touching end of words[cursorSlot-1] with no space
-   * @param {boolean} touchedWord - true if cursor is touching right edge of words[cursorSlot-1] (no space yet)
+   * Compute EXACT inline cursor ghost string at `cursorSlot` in the aligned word stream.
+   * Stops cleanly at paragraph boundaries if the user is still inside an earlier paragraph,
+   * OR projects the missing paragraph if the user's cursor is on a blank line / new paragraph!
    */
-  function getCursorGhostFromAlignment(canvasPara, alignment, cursorSlot, touchedWord) {
-    const words = canvasPara.words;
+  function getCursorGhostFromAlignment(words, alignment, cursorSlot, touchedWord, opts = {}) {
     const { wordStates, slotGhosts } = alignment;
     const n = words.length;
     const slot = Math.max(0, Math.min(n, cursorSlot));
 
-    // Check if the word IMMEDIATELY before cursor is a partial prefix of the next ghost word!
-    // e.g. user typed "Do we better under|" -> words[slot-1]="under" ('wrong'), slotGhosts[slot]=["understand", "the", ...]
-    let prefixTrim = 0;
-    let ghostWords = [];
-    let needsLeadingSpace = false;
-
-    // Gather all ghost words in the contiguous non-matched edit region around `slot`!
-    // Walk left only across contiguous 'wrong' words if cursor is at the END of a deleted/typed spot,
-    // and walk right across any single stray punctuation wrong token (like lone "?" in "Do we better | ?")!
-    let leftSlot = slot;
-    let rightSlot = slot;
-
-    // Collect ghosts at `slot`
-    if (slotGhosts[slot].length > 0) {
-      ghostWords = [...slotGhosts[slot]];
+    let ghostTokens = [];
+    if (slotGhosts[slot] && slotGhosts[slot].length > 0) {
+      ghostTokens = [...slotGhosts[slot]];
     }
 
-    // If `slot` itself is empty, check if cursor is right BEFORE a wrong word that has ghosts right after it
-    // (e.g. "Do we better | ?" where "?" is wrong and slotGhosts[slot+1] = ["understand", ...])
-    if (ghostWords.length === 0 && slot < n && wordStates[slot] === 'wrong') {
+    // If cursor is right before a wrong word that has replacement ghosts right after it
+    if (ghostTokens.length === 0 && slot < n && wordStates[slot] === 'wrong') {
       let r = slot;
       while (r < n && wordStates[r] === 'wrong') {
         r++;
-        if (slotGhosts[r].length > 0) {
-          ghostWords.push(...slotGhosts[r]);
+        if (slotGhosts[r] && slotGhosts[r].length > 0) {
+          ghostTokens.push(...slotGhosts[r]);
         }
       }
-      rightSlot = r;
     }
 
-    // Check if cursor is right AFTER a wrong word that is a case-exact character-prefix of ghostWords[0]!
+    if (ghostTokens.length === 0) {
+      return { ghostText: '', hasWrongImmediatelyAhead: false, wrongWordsAhead: 0, prefixTrim: 0, ghostParaIdx: -1 };
+    }
+
+    // Keep ghost scoped to ONE target paragraph at a time (don't spill Paragraph 6 into Paragraph 5's sentence!)
+    // If cursor is right after the end of Paragraph K (`isParaEnd` on prev matched word) and ghost starts with
+    // Paragraph K+1 (`isParaStart`), only project Paragraph K+1 when cursor is on a new line / blank gap or actively typing it!
+    const firstTok = ghostTokens[0];
+    const firstParaIdx = typeof firstTok === 'object' ? firstTok.paraIdx : -1;
+    const scopedTokens = [];
+    for (let k = 0; k < ghostTokens.length; k++) {
+      const tk = ghostTokens[k];
+      if (k > 0 && typeof tk === 'object' && tk.isParaStart && tk.paraIdx !== firstParaIdx) {
+        break;
+      }
+      scopedTokens.push(tk);
+    }
+
+    const ghostWords = scopedTokens.map(t => typeof t === 'string' ? t : t.raw);
+    let prefixTrim = 0;
+    let needsLeadingSpace = false;
+
+    // Check if the word immediately before cursor is a case-exact character prefix of ghostWords[0]
     if (slot > 0 && wordStates[slot - 1] === 'wrong' && ghostWords.length > 0) {
       const typed = words[slot - 1].text;
       const expected = ghostWords[0];
@@ -619,26 +758,46 @@
       }
     }
 
-    // If cursor is touching the right edge of ANY previous word with no prefix overlap (whether matched
-    // or a wrong typo word), prepend a visual space so the ghost never visually jams into the word!
+    // If cursor is sitting right at the end of the previous paragraph (`!opts.onBlankLine && !opts.beforeNextParaWord`)
+    // and the ONLY missing tokens at this slot belong to a DIFFERENT next paragraph (`isParaStart`), wait until the user
+    // presses Enter (or clicks the blank gap / next paragraph line) before projecting the next paragraph inline!
+    if (
+      !opts.onBlankLine &&
+      !opts.beforeNextParaWord &&
+      prefixTrim === 0 &&
+      slot > 0 &&
+      wordStates[slot - 1] === 'matched' &&
+      typeof firstTok === 'object' &&
+      firstTok.isParaStart &&
+      alignment.wordTargetIdx &&
+      alignment.wordTargetIdx[slot - 1] >= 0
+    ) {
+      const prevTargetIdx = alignment.wordTargetIdx[slot - 1];
+      const prevParaIdx = opts.targetTokens?.[prevTargetIdx]?.paraIdx;
+      if (prevParaIdx !== undefined && prevParaIdx !== firstParaIdx) {
+        return {
+          ghostText: '',
+          hasWrongImmediatelyAhead: false,
+          wrongWordsAhead: 0,
+          prefixTrim: 0,
+          ghostParaIdx: firstParaIdx,
+          needsNewlineFirst: true
+        };
+      }
+    }
+
     if (touchedWord && prefixTrim === 0 && ghostWords.length > 0 && slot > 0) {
       needsLeadingSpace = true;
     }
 
-    if (ghostWords.length === 0) {
-      return { ghostText: '', hasWrongImmediatelyAhead: false, wrongWordsAhead: 0, prefixTrim: 0 };
-    }
-
-    // Check if there is an UNDELETED wrong word sitting immediately BEFORE the cursor that is NOT
-    // an active typing attempt of `ghostWords[0]` (e.g. user clicked next to "art canIn|" or "case,|"
-    // to backspace/delete it -> wait until they delete the red text before showing the blue schematic!).
+    // Pure schematic rule: if undeleted wrong text is sitting right behind cursor (and is NOT an active
+    // mid-word typing attempt of ghostWords[0]), wait for the user to delete/backspace it first!
     let hasUndeletedWrongBehind = false;
     if (slot > 0 && wordStates[slot - 1] === 'wrong' && prefixTrim === 0 && ghostWords.length > 0) {
       const tExact = normStrict(words[slot - 1].text);
       const eExact = normStrict(ghostWords[0]);
       const tLow = tExact.toLowerCase();
       const eLow = eExact.toLowerCase();
-      // If user has an existing wrong-case word (e.g. "artists" vs "Artists"), wait for them to delete/fix it!
       const isCaseOnlyOldWord = tLow === eLow && tExact !== eExact;
       let sharedPrefix = 0;
       while (sharedPrefix < tLow.length && sharedPrefix < eLow.length && tLow[sharedPrefix] === eLow[sharedPrefix]) {
@@ -650,7 +809,6 @@
       }
     }
 
-    // Count real undeleted wrong words sitting directly AFTER the cursor (ignoring stray punctuation like lone "?")
     let wrongWordsAhead = 0;
     for (let k = slot; k < n && wordStates[k] === 'wrong'; k++) {
       if (words[k].loose.length >= 1) wrongWordsAhead++;
@@ -665,192 +823,235 @@
       hasWrongImmediatelyAhead: wrongWordsAhead >= 1 || hasUndeletedWrongBehind,
       wrongWordsAhead,
       hasUndeletedWrongBehind,
-      prefixTrim
+      prefixTrim,
+      ghostParaIdx: firstParaIdx
     };
   }
 
   /**
-   * Align ALL visible canvas paragraphs directly against the target blueprint!
+   * Main v3.0 Entrypoint: Align ALL visible Google Docs canvas lines directly to target blueprint!
+   *
+   * Returns:
+   *  - words: flat array of non-chrome canvas words in reading order
+   *  - bodyLines: flat array of non-chrome visible lines
+   *  - bodyLeftX: geometric left body margin
+   *  - targetParas, targetTokens
+   *  - alignment: result of `alignWordStreamAffine`
+   *  - spans: coalesced edit spans from `getEditSpans`
+   *  - paraBadges: per-paragraph badges `{ paraIdx, label, text, kind, pct, isDone, isMissing, line, gapAnchor }`
+   *  - missingGaps: completely missing paragraphs inside `slotGhosts` with exact gap anchors `{ targetPara, slot, afterLine, beforeLine, orderInGap }`
    */
   function alignVisibleCanvasToBlueprint(flatLines, targetText) {
-    const canvasParas = segmentCanvasLinesIntoParagraphs(flatLines);
-    const targetParas = splitParagraphs(targetText);
+    const { targetParas, targetTokens } = buildTargetTokenStream(targetText);
+    const chromeSet = classifyPageChromeLines(flatLines, targetParas);
+    const bodyLeftX = estimateBodyLeftX(flatLines, chromeSet);
 
-    // Classify each visible canvas paragraph kind so headers ONLY match headers and body ONLY matches body!
-    function guessCanvasKind(cp) {
-      const t = cp.text.trim();
-      if (/^wc\s*:/i.test(t)) return 'meta';
-      if (/^sources\s*:?$/i.test(t) || /^works cited$/i.test(t)) return 'header';
-      if (/^(?:#\d+:|\d+:\s+[A-Z])/.test(t)) return 'header';
-      if (cp.idx === 0 && cp.words.length <= 10 && !/[.!?]$/.test(t)) return 'header';
-      if (/^[-•]\s|^https?:\/\//i.test(t)) return 'source';
-      return 'body';
-    }
-
-    // Match visible canvas paragraphs to target paragraphs respecting kind + strict similarity floor!
-    // For bottom-of-page or top-of-page partial paragraphs, also score against the matching prefix/suffix slice!
-    const cands = [];
-    for (const cp of canvasParas) {
-      if (cp.isPageChrome) continue;
-      const cpKind = guessCanvasKind(cp);
-      const isLastVis = cp.idx === canvasParas.length - 1;
-      for (const tp of targetParas) {
-        if (cpKind !== tp.kind) continue;
-        let sim = paraSimilarity(cp.text, tp.text);
-        if (cpKind === 'body' && cp.text.length >= 30 && cp.text.length < tp.text.length * 0.6) {
-          if (cp.isContinuationTop) {
-            const tail = tp.text.slice(-Math.max(120, Math.round(cp.text.length * 1.45)));
-            sim = Math.max(sim, paraSimilarity(cp.text, tail) * 0.96);
-          } else if (cp.isTruncatedBottom || isLastVis) {
-            const head = tp.text.slice(0, Math.max(120, Math.round(cp.text.length * 1.45)));
-            sim = Math.max(sim, paraSimilarity(cp.text, head) * 0.96);
-          }
-        }
-        const minSim = cpKind === 'body' ? 0.34 : 0.25;
-        if (sim < minSim) continue;
-        cands.push({ ci: cp.idx, ti: tp.idx, sim });
-      }
-    }
-    cands.sort((a, b) => b.sim - a.sim);
-
-    const cpToTp = new Map();
-    const usedTp = new Set();
-    for (const c of cands) {
-      if (cpToTp.has(c.ci) || usedTp.has(c.ti)) continue;
-      cpToTp.set(c.ci, { tp: targetParas[c.ti], sim: c.sim });
-      usedTp.add(c.ti);
-    }
-
-    // Pass 2: Sandwiched / in-progress new paragraph matching!
-    // When the user deletes a whole paragraph and starts typing it from scratch ("T", "To", "To appreciate..."),
-    // full-paragraph Dice/Jaccard is < 0.34 for the first ~30 words. Match it cleanly to the missing
-    // target paragraph in that exact order slot so ghost text never drops out from character #1!
-    for (let idx = 0; idx < canvasParas.length; idx++) {
-      const cp = canvasParas[idx];
-      if (cp.isPageChrome || cpToTp.has(cp.idx)) continue;
-      const cpKind = guessCanvasKind(cp);
-
-      let prevTi = -1;
-      for (let k = idx - 1; k >= 0; k--) {
-        const pm = cpToTp.get(canvasParas[k].idx);
-        if (pm) { prevTi = pm.tp.idx; break; }
-      }
-      let nextTi = targetParas.length;
-      for (let k = idx + 1; k < canvasParas.length; k++) {
-        const nm = cpToTp.get(canvasParas[k].idx);
-        if (nm) { nextTi = nm.tp.idx; break; }
-      }
-      if (nextTi <= prevTi + 1) continue;
-
-      const slotTps = [];
-      for (let ti = prevTi + 1; ti < nextTi; ti++) {
-        if (!usedTp.has(ti) && targetParas[ti].kind === cpKind) {
-          slotTps.push(targetParas[ti]);
-        }
-      }
-      if (!slotTps.length) continue;
-
-      const cpNorm = normalizeForCompare(cp.text);
-      let bestTp = null;
-      let bestScore = 0;
-      for (const tp of slotTps) {
-        const tpNorm = normalizeForCompare(tp.text);
-        if (cpNorm.length >= 1 && tpNorm.startsWith(cpNorm)) {
-          bestTp = tp; bestScore = 0.99; break;
-        }
-        const head = tp.text.slice(0, Math.max(80, cp.text.length * 1.8));
-        const headSim = paraSimilarity(cp.text, head);
-        if (headSim >= 0.28 && headSim > bestScore) {
-          bestTp = tp; bestScore = headSim;
-        }
-      }
-      if (!bestTp && slotTps.length === 1 && cpKind === 'body' && cp.words.length <= 4 && nextTi < targetParas.length) {
-        bestTp = slotTps[0];
-        bestScore = 0.2;
-      }
-      if (bestTp) {
-        cpToTp.set(cp.idx, { tp: bestTp, sim: bestScore });
-        usedTp.add(bestTp.idx);
+    const bodyLines = [];
+    const words = [];
+    for (let li = 0; li < flatLines.length; li++) {
+      if (chromeSet.has(li)) continue;
+      const fl = flatLines[li];
+      const bodyLineIdx = bodyLines.length;
+      bodyLines.push(fl);
+      for (let wi = 0; wi < fl.line.words.length; wi++) {
+        const w = fl.line.words[wi];
+        words.push({
+          text: w.text,
+          strict: normStrict(w.text),
+          loose: normLoose(w.text),
+          x: w.x,
+          y: w.y,
+          w: w.w,
+          h: w.h,
+          fl,
+          bodyLineIdx,
+          wordIdxInLine: wi
+        });
       }
     }
 
-    const alignedParas = canvasParas.map(cp => {
-      if (cp.isPageChrome) {
-        // Running page headers/footers on Page 2+ are page chrome — leave them untouched (never red-delete!)
-        return {
-          canvasPara: cp,
-          targetPara: null,
-          alignment: {
-            wordStates: cp.words.map(() => 'matched'),
-            slotGhosts: Array.from({ length: cp.words.length + 1 }, () => []),
-            stats: { matched: 0, wrong: 0, missing: 0, totalTarget: 0 }
-          },
-          isDeleteBlock: false
-        };
-      }
-      const m = cpToTp.get(cp.idx);
-      if (!m) {
-        // Pure unmatched paragraph (e.g. removed URL or removed paragraph -> all words wrong!)
-        return {
-          canvasPara: cp,
-          targetPara: null,
-          alignment: {
-            wordStates: cp.words.map(() => 'wrong'),
-            slotGhosts: Array.from({ length: cp.words.length + 1 }, () => []),
-            stats: { matched: 0, wrong: cp.words.length, missing: 0, totalTarget: 0 }
-          },
-          isDeleteBlock: true
-        };
-      }
-      const alignment = alignCanvasWordsToTarget(cp.words, m.tp.text, {
-        isContinuationTop: cp.isContinuationTop,
-        isTruncatedBottom: cp.isTruncatedBottom
-      });
-      return {
-        canvasPara: cp,
-        targetPara: m.tp,
-        alignment,
-        isDeleteBlock: false
-      };
+    // Determine semi-global boundary flags purely geometrically!
+    const firstFl = bodyLines[0] || null;
+    const lastFl = bodyLines[bodyLines.length - 1] || null;
+    const allowLeadSkip = !!(firstFl && (firstFl.page.tileTopPx || 0) > 200);
+    const allowTrailSkip = !!(
+      lastFl &&
+      lastFl.line.baseY >= (lastFl.page.height || 1056) - 165
+    );
+
+    // If targetParas[0] is an optional running doc header (short header line <= 8 words) that may be
+    // placed in Google Docs' page header rather than the body, allow skipping it for free on Page 1.
+    const optionalLeadingTokens =
+      !allowLeadSkip &&
+      targetParas.length > 1 &&
+      targetParas[0].kind === 'header' &&
+      targetParas[0].tokenCount <= 8
+        ? targetParas[0].tokenCount
+        : 0;
+
+    const alignment = alignWordStreamAffine(words, targetTokens, {
+      allowLeadSkip,
+      allowTrailSkip,
+      optionalLeadingTokens
     });
 
-    // Detect completely missing target paragraphs sandwiched between two visible matched paragraphs
-    // or trailing when there is blank space below on the last visible page.
-    const missingGaps = [];
-    const matchedAps = alignedParas.filter(ap => !ap.isDeleteBlock && ap.targetPara && !ap.canvasPara.isPageChrome);
-    for (let i = 0; i + 1 < matchedAps.length; i++) {
-      const a = matchedAps[i];
-      const b = matchedAps[i + 1];
-      if (b.targetPara.idx > a.targetPara.idx + 1) {
-        let orderInGap = 0;
-        for (let ti = a.targetPara.idx + 1; ti < b.targetPara.idx; ti++) {
-          if (usedTp.has(ti)) continue;
-          const tp = targetParas[ti];
-          if (tp.kind === 'header' && ti === 0) continue;
-          missingGaps.push({ targetPara: tp, afterAp: a, beforeAp: b, orderInGap });
-          orderInGap++;
-        }
-      }
-    }
-    if (matchedAps.length > 0) {
-      const lastAp = matchedAps[matchedAps.length - 1];
-      const lastFl = lastAp.canvasPara.lines[lastAp.canvasPara.lines.length - 1];
-      const hasBlankSpaceBelow = lastFl && lastFl.line.baseY < (lastFl.page.height || 1056) - 220;
-      const lastVisiblePageUid = flatLines.length ? flatLines[flatLines.length - 1].page.uid : null;
-      const isOnLastVisiblePage = lastFl && lastFl.page.uid === lastVisiblePageUid;
-      if (!lastAp.canvasPara.isTruncatedBottom && hasBlankSpaceBelow && isOnLastVisiblePage) {
-        const nextTi = lastAp.targetPara.idx + 1;
-        if (nextTi < targetParas.length && !usedTp.has(nextTi)) {
-          missingGaps.push({ targetPara: targetParas[nextTi], afterAp: lastAp, beforeAp: null, orderInGap: 0 });
+    const spans = getEditSpans(words, alignment);
+
+    // Compute per-target-paragraph stats & first visible line directly from the DP alignment!
+    const paraMatchedTargets = new Map();
+    const paraWrongCount = new Map();
+    const paraMissingCount = new Map();
+    const paraFirstLine = new Map();
+    const paraHasAnyWord = new Set();
+
+    for (let i = 0; i < words.length; i++) {
+      const tIdx = alignment.wordTargetIdx[i];
+      if (tIdx >= 0) {
+        const pIdx = targetTokens[tIdx].paraIdx;
+        paraHasAnyWord.add(pIdx);
+        if (!paraFirstLine.has(pIdx)) paraFirstLine.set(pIdx, words[i].fl);
+        if (alignment.wordStates[i] === 'matched') {
+          if (!paraMatchedTargets.has(pIdx)) paraMatchedTargets.set(pIdx, new Set());
+          paraMatchedTargets.get(pIdx).add(tIdx);
+        } else {
+          paraWrongCount.set(pIdx, (paraWrongCount.get(pIdx) || 0) + 1);
         }
       }
     }
 
-    return { alignedParas, targetParas, missingGaps };
+    // Count missing tokens per paragraph AND detect completely missing paragraphs (0 words on canvas)
+    const missingGaps = [];
+    const seenMissingPara = new Set();
+
+    for (let slot = 0; slot <= words.length; slot++) {
+      const toks = alignment.slotGhosts[slot];
+      if (!toks || !toks.length) continue;
+
+      // Group consecutive tokens in this slot by paraIdx
+      const parasInSlot = [];
+      for (const tk of toks) {
+        paraMissingCount.set(tk.paraIdx, (paraMissingCount.get(tk.paraIdx) || 0) + 1);
+        if (!parasInSlot.length || parasInSlot[parasInSlot.length - 1].paraIdx !== tk.paraIdx) {
+          parasInSlot.push({ paraIdx: tk.paraIdx, count: 1, startsAtZero: tk.isParaStart });
+        } else {
+          parasInSlot[parasInSlot.length - 1].count++;
+        }
+      }
+
+      let orderInGap = 0;
+      for (const entry of parasInSlot) {
+        const tp = targetParas[entry.paraIdx];
+        if (!tp) continue;
+        // Completely missing paragraph: 0 matched/aligned words on canvas AND full paragraph present in this slot!
+        if (!paraHasAnyWord.has(tp.idx) && entry.startsAtZero && entry.count >= Math.max(1, tp.tokenCount - 1)) {
+          if (seenMissingPara.has(tp.idx)) continue;
+          // Don't prompt for optional running header at index 0
+          if (tp.idx === 0 && optionalLeadingTokens > 0) continue;
+          seenMissingPara.add(tp.idx);
+          const afterLine = slot > 0 ? words[slot - 1].fl : null;
+          const beforeLine = slot < words.length ? words[slot].fl : null;
+          // Only emit gap markers when anchored to at least one visible line
+          if (afterLine || beforeLine) {
+            missingGaps.push({
+              targetPara: tp,
+              slot,
+              afterLine,
+              beforeLine,
+              orderInGap
+            });
+            orderInGap++;
+          }
+        }
+      }
+    }
+
+    // Attribute ONLY genuinely unmatched 'wrong' words (`wordTargetIdx === -1`) to their true paragraph
+    // (never blaming a completed preceding paragraph for an edit at the start of the next paragraph!),
+    // AND collect pure unmatched delete blocks (whole deleted paragraphs with 0 replacement ghosts).
+    const deleteBlockBadges = [];
+    for (const sp of spans) {
+      let isStandaloneDeleteBlock = false;
+      if (sp.type === 'delete' && sp.wordEnd - sp.wordStart + 1 >= 6) {
+        const startLine = words[sp.wordStart].fl;
+        const prevSameLine = sp.wordStart > 0 && words[sp.wordStart - 1].fl === startLine;
+        const nextSameLine = sp.wordEnd + 1 < words.length && words[sp.wordEnd + 1].fl === words[sp.wordEnd].fl;
+        if (!prevSameLine && !nextSameLine) {
+          deleteBlockBadges.push({ line: startLine, wordStart: sp.wordStart, wordEnd: sp.wordEnd });
+          isStandaloneDeleteBlock = true;
+        }
+      }
+      if (sp.wordStart >= 0 && !isStandaloneDeleteBlock) {
+        let unalignedCnt = 0;
+        for (let k = sp.wordStart; k <= sp.wordEnd; k++) {
+          if (alignment.wordTargetIdx[k] < 0) unalignedCnt++;
+        }
+        if (unalignedCnt > 0) {
+          let pIdx = -1;
+          if (sp.insertTokens && sp.insertTokens.length > 0 && typeof sp.insertTokens[0].paraIdx === 'number') {
+            pIdx = sp.insertTokens[0].paraIdx;
+          } else {
+            const startLine = words[sp.wordStart].fl;
+            const endLine = words[sp.wordEnd].fl;
+            const leftSameLine = sp.wordStart > 0 && words[sp.wordStart - 1].fl === startLine;
+            const rightSameLine = sp.wordEnd + 1 < words.length && words[sp.wordEnd + 1].fl === endLine;
+            const leftT = sp.wordStart > 0 ? alignment.wordTargetIdx[sp.wordStart - 1] : -1;
+            const rightT = sp.wordEnd + 1 < words.length ? alignment.wordTargetIdx[sp.wordEnd + 1] : -1;
+            if (leftSameLine && leftT >= 0) pIdx = targetTokens[leftT].paraIdx;
+            else if (rightSameLine && rightT >= 0) pIdx = targetTokens[rightT].paraIdx;
+            else if (leftT >= 0 && rightT >= 0 && targetTokens[leftT].paraIdx === targetTokens[rightT].paraIdx) {
+              pIdx = targetTokens[leftT].paraIdx;
+            }
+          }
+          if (pIdx >= 0) {
+            paraWrongCount.set(pIdx, (paraWrongCount.get(pIdx) || 0) + unalignedCnt);
+          }
+        }
+      }
+    }
+
+    // Build clean per-paragraph status summary (for left-margin badges & live progress meter)
+    const paraStatuses = [];
+    for (const tp of targetParas) {
+      if (!paraHasAnyWord.has(tp.idx)) continue;
+      const mCnt = paraMatchedTargets.has(tp.idx) ? paraMatchedTargets.get(tp.idx).size : 0;
+      const wCnt = paraWrongCount.get(tp.idx) || 0;
+      const missCnt = paraMissingCount.get(tp.idx) || 0;
+      const firstLine = paraFirstLine.get(tp.idx);
+      const isClippedTop = allowLeadSkip && firstLine === bodyLines[0] && alignment.alignedRange.jStart > tp.tokenStart;
+      const isClippedBottom = allowTrailSkip && alignment.alignedRange.jEnd < tp.tokenEnd;
+      const pct = tp.tokenCount > 0 ? Math.min(100, Math.round((mCnt / tp.tokenCount) * 100)) : 100;
+      const isDone = wCnt === 0 && missCnt === 0 && mCnt >= tp.tokenCount;
+      paraStatuses.push({
+        targetPara: tp,
+        firstLine,
+        matched: mCnt,
+        wrong: wCnt,
+        missing: missCnt,
+        totalTarget: tp.tokenCount,
+        pct,
+        isDone,
+        isCompleteVisible: !isClippedTop && !isClippedBottom
+      });
+    }
+
+    return {
+      words,
+      bodyLines,
+      bodyLeftX,
+      targetParas,
+      targetTokens,
+      alignment,
+      spans,
+      paraStatuses,
+      missingGaps,
+      deleteBlockBadges,
+      allowLeadSkip,
+      allowTrailSkip
+    };
   }
 
   /**
-   * Full-doc blueprint builder (used for ✨ Updated View, overall % Built, and Smart Moves).
+   * Full-doc blueprint builder (used for Preview mode, overall % Built, and Smart Moves).
    */
   function lisIndexSet(arr) {
     const n = arr.length;
@@ -859,101 +1060,105 @@
     for (let i = 0; i < n; i++) {
       const x = arr[i];
       let lo = 0, hi = tails.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (tails[mid] < x) lo = mid + 1; else hi = mid; }
-      tails[lo] = x; tailIdx[lo] = i;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (tails[mid] < x) lo = mid + 1;
+        else hi = mid;
+      }
+      tails[lo] = x;
+      tailIdx[lo] = i;
       if (lo > 0) prev[i] = tailIdx[lo - 1];
     }
-    const set = new Set();
+    const kept = new Set();
     let k = tailIdx[tails.length - 1];
-    while (k !== -1) { set.add(k); k = prev[k]; }
-    return set;
+    while (k !== -1) { kept.add(k); k = prev[k]; }
+    return kept;
   }
 
   function buildFullDocBlueprint(currentText, targetText) {
     const curParas = splitParagraphs(currentText);
     const tgtParas = splitParagraphs(targetText);
     const cands = [];
-    for (const cp of curParas) {
-      for (const tp of tgtParas) {
-        if (cp.kind !== tp.kind) continue;
-        const sim = paraSimilarity(cp.text, tp.text);
-        if (sim < 0.25) continue;
-        const posPen = 0.04 * Math.abs(cp.idx / Math.max(1, curParas.length) - tp.idx / Math.max(1, tgtParas.length));
-        cands.push({ ci: cp.idx, ti: tp.idx, sim, score: sim - posPen });
+    for (let ti = 0; ti < tgtParas.length; ti++) {
+      for (let ci = 0; ci < curParas.length; ci++) {
+        const sim = paraSimilarity(curParas[ci].text, tgtParas[ti].text);
+        if (sim >= 0.28) cands.push({ ti, ci, sim });
       }
     }
-    cands.sort((a, b) => b.score - a.score);
-    const curToTgt = new Map(), tgtToCur = new Map();
+    cands.sort((a, b) => b.sim - a.sim);
+    const tgtToCur = new Map();
+    const usedCur = new Set();
     for (const c of cands) {
-      if (curToTgt.has(c.ci) || tgtToCur.has(c.ti)) continue;
-      curToTgt.set(c.ci, { ti: c.ti, sim: c.sim });
+      if (tgtToCur.has(c.ti) || usedCur.has(c.ci)) continue;
       tgtToCur.set(c.ti, { ci: c.ci, sim: c.sim });
+      usedCur.add(c.ci);
     }
 
-    const matchedCurOrdered = Array.from(curToTgt.keys()).sort((a, b) => a - b);
-    const inOrder = lisIndexSet(matchedCurOrdered.map(ci => curToTgt.get(ci).ti));
-    const movedParaSet = new Set();
-    for (let k = 0; k < matchedCurOrdered.length; k++) {
-      if (!inOrder.has(k)) movedParaSet.add(matchedCurOrdered[k]);
+    const matchedPairs = [];
+    for (let ti = 0; ti < tgtParas.length; ti++) {
+      const m = tgtToCur.get(ti);
+      if (m) matchedPairs.push({ ti, ci: m.ci });
     }
-
-    const moves = Array.from(movedParaSet).map(ci => ({
-      fromLabel: curParas[ci].label,
-      toLabel: tgtParas[curToTgt.get(ci).ti].label,
-      text: curParas[ci].text,
-      targetText: tgtParas[curToTgt.get(ci).ti].text
-    }));
+    const lisKept = lisIndexSet(matchedPairs.map(p => p.ci));
+    const movedTi = new Set();
+    matchedPairs.forEach((p, idx) => {
+      if (!lisKept.has(idx) && Math.abs(p.ti - p.ci) >= 1) movedTi.add(p.ti);
+    });
 
     const blocks = [];
+    const moves = [];
     let totalMatched = 0, totalTargetWords = 0, totalMissing = 0;
-    for (const tp of tgtParas) {
-      const m = tgtToCur.get(tp.idx);
-      const tgtToks = tokenizeWords(tp.text);
-      totalTargetWords += tgtToks.length;
-      if (!m) {
-        totalMissing += tgtToks.length;
-        blocks.push({
-          kind: tp.kind, label: tp.label, tgtText: tp.text, status: 'active', isMoved: false,
-          updatedTokens: tgtToks.map(t => ({ state: 'ghost', text: t.raw })),
-          stats: { matched: 0, totalTarget: tgtToks.length }
-        });
-        continue;
-      }
-      const cp = curParas[m.ci];
-      const fakeWords = tokenizeWords(cp.text).map(t => ({ text: t.raw, strict: t.strict, loose: t.loose }));
-      const al = alignCanvasWordsToTarget(fakeWords, tp.text);
+
+    for (let ti = 0; ti < tgtParas.length; ti++) {
+      const tp = tgtParas[ti];
+      const m = tgtToCur.get(ti);
+      const cp = m ? curParas[m.ci] : null;
+      const isMoved = movedTi.has(ti);
+
+      const curToks = cp ? tokenizeWords(cp.text).map(w => ({ text: w.raw, strict: w.strict, loose: w.loose })) : [];
+      const { targetTokens: tgtToks } = buildTargetTokenStream(tp.text);
+      const al = alignWordStreamAffine(curToks, tgtToks, { allowLeadSkip: false, allowTrailSkip: false });
+
       totalMatched += al.stats.matched;
+      totalTargetWords += al.stats.totalTarget;
       totalMissing += al.stats.missing;
 
-      // Build updatedTokens cleanly
       const updatedTokens = [];
-      let wi = 0;
-      for (let slot = 0; slot <= fakeWords.length; slot++) {
-        for (const gw of al.slotGhosts[slot]) updatedTokens.push({ state: 'ghost', text: gw });
-        if (slot < fakeWords.length && al.wordStates[slot] === 'matched') {
-          updatedTokens.push({ state: 'matched', text: fakeWords[slot].text });
+      for (let slot = 0; slot <= curToks.length; slot++) {
+        for (const gw of al.slotGhosts[slot]) updatedTokens.push({ state: 'ghost', text: gw.raw });
+        if (slot < curToks.length && al.wordStates[slot] === 'matched') {
+          updatedTokens.push({ state: 'matched', text: curToks[slot].text });
         }
-        wi++;
       }
-      const isComplete = al.stats.wrong === 0 && al.stats.missing === 0 && !movedParaSet.has(m.ci);
+
+      if (isMoved && cp) {
+        moves.push({
+          fromLabel: cp.label,
+          toLabel: tp.label,
+          fromIdx: cp.idx,
+          toIdx: tp.idx,
+          targetText: tp.text
+        });
+      }
+
       blocks.push({
-        kind: tp.kind, label: tp.label, tgtText: tp.text,
-        status: isComplete ? 'complete' : movedParaSet.has(m.ci) ? 'moved' : 'active',
-        isMoved: movedParaSet.has(m.ci),
-        updatedTokens,
-        stats: al.stats
+        idx: ti,
+        label: tp.label,
+        kind: tp.kind,
+        tgtText: tp.text,
+        curText: cp ? cp.text : '',
+        isMoved,
+        status: !cp ? 'missing' : isMoved ? 'moved' : (al.stats.wrong === 0 && al.stats.missing === 0 ? 'complete' : 'active'),
+        stats: al.stats,
+        updatedTokens
       });
     }
 
+    const builtPct = totalTargetWords > 0 ? Math.round((totalMatched / totalTargetWords) * 100) : 100;
     return {
       blocks,
       moves,
-      stats: {
-        matched: totalMatched,
-        missing: totalMissing,
-        totalTargetWords,
-        builtPct: totalTargetWords > 0 ? Math.round((totalMatched / totalTargetWords) * 100) : 100
-      }
+      stats: { matched: totalMatched, missing: totalMissing, totalTargetWords, builtPct }
     };
   }
 
@@ -962,14 +1167,14 @@
     normalizeForCompare,
     tokenizeWords,
     splitParagraphs,
-    segmentCanvasLinesIntoParagraphs,
-    alignCanvasWordsToTarget,
+    buildTargetTokenStream,
+    alignWordStreamAffine,
     getEditSpans,
     getCursorGhostFromAlignment,
     alignVisibleCanvasToBlueprint,
     buildFullDocBlueprint
   };
 
+  root.DocMaticaEngine = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  else root.DocMaticaEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

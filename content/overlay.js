@@ -187,9 +187,9 @@
       padding-top: 0;
     }
     .dm-ghost-line.dm-ghost-cont {
-      background: rgba(255, 255, 255, 0.97);
-      border-left: 1.5px solid #000000;
-      padding-left: 5px;
+      background: rgba(255, 255, 255, 0.96);
+      border-left: none;
+      padding-left: 0;
     }
     .dm-ghost-line .dm-g-next {
       color: rgba(0, 0, 0, 0.58);
@@ -787,39 +787,66 @@
 
     const frag = document.createDocumentFragment();
 
-    const { alignedParas, missingGaps = [] } = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText);
+    const stream = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText);
+    const {
+      words,
+      bodyLines,
+      bodyLeftX,
+      targetParas,
+      targetTokens,
+      alignment,
+      spans,
+      paraStatuses,
+      missingGaps,
+      deleteBlockBadges
+    } = stream;
+    const { slotGhosts, wordStates, wordTargetIdx } = alignment;
+
     const firstPageRect = validPages[0]?.rect;
     const marginLeft = firstPageRect ? Math.max(8, firstPageRect.left + 12) : 14;
     const pageRight = firstPageRect ? firstPageRect.right - 12 : window.innerWidth - 14;
 
-    for (const ap of alignedParas) {
-      if (!ap.isDeleteBlock && ap.targetPara && !ap.canvasPara.isContinuationTop && !ap.canvasPara.isTruncatedBottom) {
-        state.liveParaOverrides.set(ap.targetPara.idx, {
-          canvasPara: ap.canvasPara,
-          alignment: ap.alignment
+    // Update live per-paragraph overrides for Preview & progress meter
+    const liveMatchedTargets = new Set();
+    for (let i = 0; i < words.length; i++) {
+      if (wordStates[i] === 'matched' && wordTargetIdx[i] >= 0) {
+        liveMatchedTargets.add(wordTargetIdx[i]);
+      }
+    }
+    for (const ps of paraStatuses) {
+      if (ps.isCompleteVisible) {
+        const tp = ps.targetPara;
+        const updatedTokens = [];
+        for (let tj = tp.tokenStart; tj < tp.tokenEnd; tj++) {
+          updatedTokens.push({
+            state: liveMatchedTargets.has(tj) ? 'matched' : 'ghost',
+            text: targetTokens[tj].raw
+          });
+        }
+        state.liveParaOverrides.set(tp.idx, {
+          stats: { matched: ps.matched, wrong: ps.wrong, missing: ps.missing, totalTarget: ps.totalTarget },
+          updatedTokens
         });
       }
     }
     for (const gap of missingGaps) {
-      if (gap.targetPara) {
-        const tgtCount = Engine.tokenizeWords(gap.targetPara.text).length;
-        state.liveParaOverrides.set(gap.targetPara.idx, {
-          canvasPara: { words: [] },
-          alignment: {
-            wordStates: [],
-            slotGhosts: [Engine.tokenizeWords(gap.targetPara.text).map(w => w.raw)],
-            stats: { matched: 0, wrong: 0, missing: tgtCount, totalTarget: tgtCount }
-          }
-        });
+      const tp = gap.targetPara;
+      const updatedTokens = [];
+      for (let tj = tp.tokenStart; tj < tp.tokenEnd; tj++) {
+        updatedTokens.push({ state: 'ghost', text: targetTokens[tj].raw });
       }
+      state.liveParaOverrides.set(tp.idx, {
+        stats: { matched: 0, wrong: 0, missing: tp.tokenCount, totalTarget: tp.tokenCount },
+        updatedTokens
+      });
     }
-    updateLiveProgressMeter(alignedParas);
+    updateLiveProgressMeter(stream);
 
     // 1. Compute active inline cursor ghost FIRST so nothing peeks out from underneath it!
-    const ghostPlan = computeCursorGhost(alignedParas, missingGaps, edRect);
+    const ghostPlan = computeCursorGhost(stream, edRect);
     const ghostRects = ghostPlan?.mode === 'inline' ? ghostPlan.lines.map(gl => gl.rect) : [];
 
-    // Trigger subtle green `✓ Placed` pulse when user finishes typing a ghost phrase!
+    // Trigger subtle `✓` pulse when user finishes typing a ghost phrase!
     if (ghostPlan && ghostPlan.paraIdx !== undefined) {
       const curLen = ghostPlan.mode === 'inline' ? ghostPlan.rawLen : 0;
       if (
@@ -834,11 +861,14 @@
       state.lastGhost = { paraIdx: ghostPlan.paraIdx, rawLen: curLen };
     }
 
-    function overlapsGhost(left, top, width, height) {
+    function overlapsGhost(left, top, width, height, strict = false) {
       const right = left + width;
       const bottom = top + height;
+      const hPad = strict ? -3 : 2;
+      const vTopPad = strict ? -2 : 5;
+      const vBotPad = strict ? -2 : 2;
       return ghostRects.some(gr =>
-        left < gr.right + 2 && right > gr.left - 2 && top < gr.bottom + 2 && bottom > gr.top - 5
+        left < gr.right + hPad && right > gr.left - hPad && top < gr.bottom + vBotPad && bottom > gr.top - vTopPad
       );
     }
 
@@ -851,156 +881,103 @@
 
     let visibleEditCount = 0;
 
-    // 2. Render clean coalesced edit spans (red strikethroughs + pure-insertion cyan `+` ticks ONLY!)
-    for (const ap of alignedParas) {
-      const { canvasPara, targetPara, alignment, isDeleteBlock } = ap;
-      if (canvasPara.isPageChrome) continue;
-      const words = canvasPara.words;
-      const { slotGhosts, stats } = alignment;
+    // 2a. Left-margin per-paragraph progress badges (one per target paragraph visible on screen)
+    const placedBadgeTops = [];
+    const canPlaceBadge = (top) => !placedBadgeTops.some(t => Math.abs(t - top) < 16);
 
-      // Left-margin paragraph progress badge
-      const firstVisLine = canvasPara.lines.find(fl => fl.screenBottom > edRect.top && fl.screenTop < edRect.bottom);
-      if (firstVisLine) {
-        const isDone = !isDeleteBlock && stats.wrong === 0 && stats.missing === 0;
-        const pctBlk = stats.totalTarget > 0 ? Math.round((stats.matched / stats.totalTarget) * 100) : 0;
-        const badge = document.createElement('div');
-        badge.className = `dm-p-badge ${isDeleteBlock ? 'del' : isDone ? 'ok' : 'wip'}`;
-        badge.textContent = isDeleteBlock ? '− Del' : isDone ? '✓' : `${pctBlk}%`;
-        badge.title = targetPara ? `${targetPara.label} (${pctBlk}% matched) — click to copy updated paragraph` : 'Remove this block';
-        badge.style.left = `${marginLeft}px`;
-        badge.style.top = `${firstVisLine.screenTop}px`;
-        if (targetPara) {
-          badge.addEventListener('click', () => {
-            navigator.clipboard?.writeText(targetPara.text);
-            showToast(`Copied updated ${targetPara.label} ✓`);
-          });
-        }
-        frag.appendChild(badge);
-      }
+    for (const ps of paraStatuses) {
+      const fl = ps.firstLine;
+      if (!fl || fl.screenBottom <= edRect.top || fl.screenTop >= edRect.bottom) continue;
+      if (!canPlaceBadge(fl.screenTop)) continue;
+      placedBadgeTops.push(fl.screenTop);
+      const badge = document.createElement('div');
+      badge.className = `dm-p-badge ${ps.isDone ? 'ok' : 'wip'}`;
+      badge.textContent = ps.isDone ? '✓' : `${ps.pct}%`;
+      badge.title = `${ps.targetPara.label} (${ps.pct}% matched) — click to copy updated paragraph`;
+      badge.style.left = `${marginLeft}px`;
+      badge.style.top = `${fl.screenTop}px`;
+      badge.addEventListener('click', () => {
+        navigator.clipboard?.writeText(ps.targetPara.text);
+        showToast(`Copied updated ${ps.targetPara.label} ✓`);
+      });
+      frag.appendChild(badge);
+    }
 
-      const isTypingPrefix = (idx) => {
-        const g = slotGhosts[idx + 1];
-        if (!g || !g.length) return false;
-        const t = Engine.normalizeQuotes(words[idx].text).trim();
-        const e = Engine.normalizeQuotes(g[0]).trim();
-        return t.length > 0 && e.startsWith(t) && t.length < e.length;
-      };
+    for (const db of deleteBlockBadges) {
+      const fl = db.line;
+      if (!fl || fl.screenBottom <= edRect.top || fl.screenTop >= edRect.bottom) continue;
+      if (!canPlaceBadge(fl.screenTop)) continue;
+      placedBadgeTops.push(fl.screenTop);
+      const badge = document.createElement('div');
+      badge.className = 'dm-p-badge del';
+      badge.textContent = '− Del';
+      badge.title = 'Remove this block';
+      badge.style.left = `${marginLeft}px`;
+      badge.style.top = `${fl.screenTop}px`;
+      frag.appendChild(badge);
+    }
 
-      const spans = Engine.getEditSpans(canvasPara, alignment);
-      for (const sp of spans) {
-        if (sp.type === 'replace' || sp.type === 'delete') {
-          visibleEditCount++;
-          // Group words of this span by canvas line (skipping active typing prefix or virtually-split cursor word!)
-          const isSkippedCursorWord = (idx) =>
-            ghostPlan &&
-            ghostPlan.skipWord &&
-            targetPara &&
-            ghostPlan.skipWord.paraIdx === targetPara.idx &&
-            ghostPlan.skipWord.wordIdx === idx;
-          let wi = sp.wordStart;
-          let firstBoxForSpan = null;
-          while (wi <= sp.wordEnd) {
-            if (isTypingPrefix(wi) || isSkippedCursorWord(wi)) { wi++; continue; }
-            const startW = words[wi];
-            let endW = startW;
+    // Helper: identify active typing prefix right before a replacement ghost
+    const isTypingPrefix = (idx) => {
+      const g = slotGhosts[idx + 1];
+      if (!g || !g.length) return false;
+      const t = Engine.normalizeQuotes(words[idx].text).trim();
+      const firstRaw = typeof g[0] === 'string' ? g[0] : g[0].raw;
+      const e = Engine.normalizeQuotes(firstRaw).trim();
+      return t.length > 0 && e.startsWith(t) && t.length < e.length;
+    };
+
+    const isSkippedCursorWord = (idx) =>
+      ghostPlan && ghostPlan.skipWordIdx === idx;
+
+    // Track which slots are already represented by a missing-paragraph gap marker so we don't draw a duplicate inline '+'
+    const missingGapSlots = new Set(missingGaps.map(g => g.slot));
+
+    // 2b. Render clean coalesced edit spans (red strikethroughs + pure-insertion `+` ticks)
+    for (const sp of spans) {
+      if (sp.type === 'replace' || sp.type === 'delete') {
+        visibleEditCount++;
+        let wi = sp.wordStart;
+        let firstBoxForSpan = null;
+        while (wi <= sp.wordEnd) {
+          if (isTypingPrefix(wi) || isSkippedCursorWord(wi)) { wi++; continue; }
+          const startW = words[wi];
+          let endW = startW;
+          wi++;
+          while (wi <= sp.wordEnd && !isTypingPrefix(wi) && !isSkippedCursorWord(wi) && words[wi].fl === startW.fl) {
+            endW = words[wi];
             wi++;
-            while (wi <= sp.wordEnd && !isTypingPrefix(wi) && !isSkippedCursorWord(wi) && words[wi].fl === startW.fl) {
-              endW = words[wi];
-              wi++;
-            }
-            const rect = startW.fl.rect;
-            const uniformH = Math.max(15, Math.round((startW.fl.line.fontSize || 15) * 1.18));
-            const top = rect.top + startW.fl.line.baseY - Math.round((startW.fl.line.fontSize || 15) * 0.92);
-            const bottom = top + uniformH;
-            if (bottom <= edRect.top || top >= edRect.bottom) continue;
-
-            const left = rect.left + startW.x - 1;
-            const right = rect.left + endW.x + endW.w + 1;
-            const wBox = Math.max(4, right - left);
-            const hBox = Math.max(12, bottom - top);
-            if (overlapsGhost(left, top, wBox, hBox)) continue;
-
-            const box = document.createElement('div');
-            box.className = 'dm-del-box';
-            box.style.left = `${left}px`;
-            box.style.top = `${top}px`;
-            box.style.width = `${wBox}px`;
-            box.style.height = `${hBox}px`;
-            frag.appendChild(box);
-
-            if (!firstBoxForSpan) {
-              firstBoxForSpan = { left, top, width: wBox, height: hBox };
-              state.visibleEdits.push({ left, top, width: wBox, height: hBox, kind: sp.type });
-            }
-
-            state.hoverTargets.push({
-              left, top, right: left + wBox, bottom: top + hBox,
-              kind: sp.type,
-              deleteText: sp.deleteText,
-              previewText: formatPreviewSnippet(sp.insertWords, 18)
-            });
-
-            if (state.showAllTags && sp.insertWords.length > 0 && firstBoxForSpan.left === left && firstBoxForSpan.top === top) {
-              const labelTxt = formatPreviewSnippet(sp.insertWords, 5);
-              const estW = Math.min(240, labelTxt.length * 6.2 + 12);
-              const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, left));
-              const hTop = top - 15;
-              if (hTop > edRect.top + 2 && canPlaceTag(hLeft, hTop, estW) && !overlapsGhost(hLeft, hTop, estW, 14)) {
-                placedTags.push({ left: hLeft, top: hTop, width: estW });
-                const tag = document.createElement('div');
-                tag.className = 'dm-interline';
-                tag.textContent = labelTxt;
-                tag.style.left = `${hLeft}px`;
-                tag.style.top = `${hTop}px`;
-                frag.appendChild(tag);
-              }
-            }
           }
-        } else if (sp.type === 'insert') {
-          visibleEditCount++;
-          const slot = sp.slot;
-          let cx = 0, cTop = 0, cH = 16;
-          if (slot > 0 && words[slot - 1]) {
-            const prevW = words[slot - 1];
-            cx = prevW.fl.rect.left + prevW.x + prevW.w + 1.5;
-            cTop = prevW.fl.rect.top + prevW.y - 1;
-            cH = prevW.h + 2;
-          } else if (words.length > 0) {
-            const nextW = words[0];
-            cx = nextW.fl.rect.left + nextW.x - 3;
-            cTop = nextW.fl.rect.top + nextW.y - 1;
-            cH = nextW.h + 2;
-          } else continue;
+          const rect = startW.fl.rect;
+          const uniformH = Math.max(15, Math.round((startW.fl.line.fontSize || 15) * 1.18));
+          const top = rect.top + startW.fl.line.baseY - Math.round((startW.fl.line.fontSize || 15) * 0.92);
+          const bottom = top + uniformH;
+          if (bottom <= edRect.top || top >= edRect.bottom) continue;
 
-          if (cTop + cH <= edRect.top || cTop >= edRect.bottom) continue;
-          if (overlapsGhost(cx - 5, cTop - 10, 12, cH + 12)) continue;
-          if (
-            ghostPlan?.mode === 'inline' &&
-            ghostPlan.caretPos &&
-            Math.abs(cx - ghostPlan.caretPos.left) < 14 &&
-            Math.abs(cTop - ghostPlan.caretPos.top) < 18
-          ) continue;
+          const left = rect.left + startW.x - 1;
+          const right = rect.left + endW.x + endW.w + 1;
+          const wBox = Math.max(4, right - left);
+          const hBox = Math.max(12, bottom - top);
+          if (overlapsGhost(left, top, wBox, hBox, true)) continue;
 
-          const tick = document.createElement('div');
-          tick.className = 'dm-ins-tick';
-          tick.style.left = `${cx}px`;
-          tick.style.top = `${cTop}px`;
-          tick.style.height = `${Math.max(13, cH)}px`;
-          frag.appendChild(tick);
+          const box = document.createElement('div');
+          box.className = 'dm-del-box';
+          box.style.left = `${left}px`;
+          box.style.top = `${top}px`;
+          box.style.width = `${wBox}px`;
+          box.style.height = `${hBox}px`;
+          frag.appendChild(box);
 
-          state.visibleEdits.push({ left: cx - 5, top: cTop, width: 12, height: cH, kind: 'insert' });
-          state.hoverTargets.push({
-            left: cx - 8, top: cTop - 10, right: cx + 8, bottom: cTop + cH + 2,
-            kind: 'insert',
-            deleteText: '',
-            previewText: formatPreviewSnippet(sp.insertWords, 18)
-          });
+          if (!firstBoxForSpan) {
+            firstBoxForSpan = { left, top, width: wBox, height: hBox };
+            state.visibleEdits.push({ left, top, width: wBox, height: hBox, kind: sp.type });
+          }
 
-          if (state.showAllTags) {
+          if (state.showAllTags && sp.insertWords.length > 0 && firstBoxForSpan.left === left && firstBoxForSpan.top === top) {
             const labelTxt = formatPreviewSnippet(sp.insertWords, 5);
             const estW = Math.min(240, labelTxt.length * 6.2 + 12);
-            const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, cx));
-            const hTop = cTop - 16;
+            const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, left));
+            const hTop = top - 15;
             if (hTop > edRect.top + 2 && canPlaceTag(hLeft, hTop, estW) && !overlapsGhost(hLeft, hTop, estW, 14)) {
               placedTags.push({ left: hLeft, top: hTop, width: estW });
               const tag = document.createElement('div');
@@ -1012,74 +989,168 @@
             }
           }
         }
-      }
+      } else if (sp.type === 'insert') {
+        const slot = sp.slot;
+        // If this entire insert slot is ONLY whole missing paragraph(s), let the missing-gap renderer place
+        // the '+' tick cleanly in the blank gap instead of jamming it onto the end of the previous paragraph!
+        if (missingGapSlots.has(slot)) {
+          const prevTargetIdx = slot > 0 ? wordTargetIdx[slot - 1] : -1;
+          const prevParaIdx = prevTargetIdx >= 0 ? targetTokens[prevTargetIdx].paraIdx : -1;
+          const hasSameParaTokens = sp.insertTokens.some(tk => tk.paraIdx === prevParaIdx);
+          if (!hasSameParaTokens) continue;
+        }
 
-      // Flag accidental double spaces between consecutive matched words on the same line
-      for (let wi = 0; wi + 1 < words.length; wi++) {
-        if (alignment.wordStates[wi] !== 'matched' || alignment.wordStates[wi + 1] !== 'matched') continue;
-        const w1 = words[wi], w2 = words[wi + 1];
-        if (w1.fl !== w2.fl) continue;
-        const gap = w2.x - (w1.x + w1.w);
-        const fz = w1.fl.line.fontSize || 15;
-        if (gap >= fz * 0.56 && gap <= fz * 2.2) {
-          const rect = w1.fl.rect;
-          const left = rect.left + w1.x + w1.w + 1;
-          const top = rect.top + w1.fl.line.baseY - Math.round(fz * 0.92);
-          const h = Math.max(15, Math.round(fz * 1.18));
-          const wBox = Math.max(4, gap - 2);
-          if (top + h > edRect.top && top < edRect.bottom && !overlapsGhost(left, top, wBox, h)) {
-            const box = document.createElement('div');
-            box.className = 'dm-del-box';
-            box.style.left = `${left}px`;
-            box.style.top = `${top}px`;
-            box.style.width = `${wBox}px`;
-            box.style.height = `${h}px`;
-            frag.appendChild(box);
+        visibleEditCount++;
+        let cx = 0, cTop = 0, cH = 16;
+        const firstInsPara = sp.insertTokens?.[0]?.paraIdx;
+        const prevPara = slot > 0 && wordTargetIdx[slot - 1] >= 0 ? targetTokens[wordTargetIdx[slot - 1]].paraIdx : -1;
+        const nextPara = slot < words.length && wordTargetIdx[slot] >= 0 ? targetTokens[wordTargetIdx[slot]].paraIdx : -1;
+        const anchorBeforeNext =
+          slot < words.length &&
+          words[slot] &&
+          (slot === 0 ||
+            (firstInsPara !== undefined &&
+              nextPara === firstInsPara &&
+              (prevPara !== firstInsPara || words[slot - 1].fl !== words[slot].fl)));
+
+        if (anchorBeforeNext) {
+          const nextW = words[slot];
+          cx = nextW.fl.rect.left + nextW.x - 3;
+          cTop = nextW.fl.rect.top + nextW.y - 1;
+          cH = nextW.h + 2;
+        } else if (slot > 0 && words[slot - 1]) {
+          const prevW = words[slot - 1];
+          cx = prevW.fl.rect.left + prevW.x + prevW.w + 1.5;
+          cTop = prevW.fl.rect.top + prevW.y - 1;
+          cH = prevW.h + 2;
+        } else if (words.length > 0) {
+          const nextW = words[0];
+          cx = nextW.fl.rect.left + nextW.x - 3;
+          cTop = nextW.fl.rect.top + nextW.y - 1;
+          cH = nextW.h + 2;
+        } else continue;
+
+        if (cTop + cH <= edRect.top || cTop >= edRect.bottom) continue;
+        if (overlapsGhost(cx - 5, cTop - 10, 12, cH + 12)) continue;
+        if (
+          ghostPlan?.mode === 'inline' &&
+          ghostPlan.caretPos &&
+          Math.abs(cx - ghostPlan.caretPos.left) < 14 &&
+          Math.abs(cTop - ghostPlan.caretPos.top) < 18
+        ) continue;
+
+        const tick = document.createElement('div');
+        tick.className = 'dm-ins-tick';
+        tick.style.left = `${cx}px`;
+        tick.style.top = `${cTop}px`;
+        tick.style.height = `${Math.max(13, cH)}px`;
+        frag.appendChild(tick);
+
+        state.visibleEdits.push({ left: cx - 5, top: cTop, width: 12, height: cH, kind: 'insert' });
+
+        if (state.showAllTags) {
+          const labelTxt = formatPreviewSnippet(sp.insertWords, 5);
+          const estW = Math.min(240, labelTxt.length * 6.2 + 12);
+          const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, cx));
+          const hTop = cTop - 16;
+          if (hTop > edRect.top + 2 && canPlaceTag(hLeft, hTop, estW) && !overlapsGhost(hLeft, hTop, estW, 14)) {
+            placedTags.push({ left: hLeft, top: hTop, width: estW });
+            const tag = document.createElement('div');
+            tag.className = 'dm-interline';
+            tag.textContent = labelTxt;
+            tag.style.left = `${hLeft}px`;
+            tag.style.top = `${hTop}px`;
+            frag.appendChild(tag);
           }
         }
       }
     }
 
-    // 2b. Render missing-paragraph insertion markers (e.g. deleted whole paragraph between two matched blocks)
-    for (const gap of missingGaps) {
-      const afterLines = gap.afterAp?.canvasPara?.lines;
-      if (!afterLines || !afterLines.length) continue;
-      const afterFl = afterLines[afterLines.length - 1];
-      const beforeFl = gap.beforeAp?.canvasPara?.lines?.[0] || null;
-      const pitch = afterFl.page.linePitch || 32;
-      const bodyLeftScreenX = afterFl.rect.left + (gap.afterAp.canvasPara.bodyLeftX || 96);
-      const tickX = gap.targetPara.kind === 'body' ? bodyLeftScreenX + 48 : bodyLeftScreenX;
+    // 2c. Flag accidental double spaces between consecutive matched words on the same line
+    for (let wi = 0; wi + 1 < words.length; wi++) {
+      if (wordStates[wi] !== 'matched' || wordStates[wi + 1] !== 'matched') continue;
+      const w1 = words[wi], w2 = words[wi + 1];
+      if (w1.fl !== w2.fl) continue;
+      const gap = w2.x - (w1.x + w1.w);
+      const fz = w1.fl.line.fontSize || 15;
+      if (gap >= fz * 0.56 && gap <= fz * 2.2) {
+        const rect = w1.fl.rect;
+        const left = rect.left + w1.x + w1.w + 1;
+        const top = rect.top + w1.fl.line.baseY - Math.round(fz * 0.92);
+        const h = Math.max(15, Math.round(fz * 1.18));
+        const wBox = Math.max(4, gap - 2);
+        if (top + h > edRect.top && top < edRect.bottom && !overlapsGhost(left, top, wBox, h)) {
+          const box = document.createElement('div');
+          box.className = 'dm-del-box';
+          box.style.left = `${left}px`;
+          box.style.top = `${top}px`;
+          box.style.width = `${wBox}px`;
+          box.style.height = `${h}px`;
+          frag.appendChild(box);
+        }
+      }
+    }
 
-      let gapTop = afterFl.screenTop + pitch * (1 + gap.orderInGap);
-      if (beforeFl && beforeFl.page.uid === afterFl.page.uid) {
-        const maxGapTop = beforeFl.screenTop - 22;
-        if (gapTop > maxGapTop) {
+    // 2d. Render missing-paragraph insertion markers cleanly in the blank gap
+    // Estimate document's actual body first-line indent purely geometrically from visible body paragraphs!
+    const bodyIndents = paraStatuses
+      .filter(ps => ps.targetPara.kind === 'body' && ps.firstLine)
+      .map(ps => Math.max(0, ps.firstLine.line.x - (bodyLeftX || 96)))
+      .filter(dx => dx < 90)
+      .sort((a, b) => a - b);
+    const bodyFirstIndent = bodyIndents.length
+      ? (bodyIndents[Math.floor(bodyIndents.length / 2)] >= 20 ? bodyIndents[Math.floor(bodyIndents.length / 2)] : 0)
+      : 0;
+
+    for (const gap of missingGaps) {
+      const afterFl = gap.afterLine;
+      const beforeFl = gap.beforeLine;
+      const refFl = afterFl || beforeFl;
+      if (!refFl) continue;
+      const pitch = refFl.page.linePitch || 32;
+      const bodyLeftScreenX = refFl.rect.left + (bodyLeftX || 96);
+      const tickX = gap.targetPara.kind === 'body' ? bodyLeftScreenX + bodyFirstIndent : bodyLeftScreenX;
+
+      let gapTop;
+      if (afterFl && beforeFl && beforeFl.page.uid === afterFl.page.uid) {
+        const availGap = beforeFl.screenTop - afterFl.screenBottom;
+        if (availGap >= pitch * 2.2) {
+          gapTop = Math.round(afterFl.screenTop + pitch * (1.5 + gap.orderInGap));
+        } else {
           gapTop = Math.max(afterFl.screenBottom + 4, Math.round((afterFl.screenBottom + beforeFl.screenTop) / 2 - 8));
         }
-      } else if (gapTop > afterFl.rect.bottom - 60 && beforeFl) {
-        gapTop = Math.max(beforeFl.rect.top + 36, beforeFl.screenTop - pitch);
+        gapTop = Math.min(gapTop, beforeFl.screenTop - 20);
+      } else if (afterFl) {
+        gapTop = afterFl.screenTop + pitch * (1.5 + gap.orderInGap);
+        if (gapTop > afterFl.rect.bottom - 50 && beforeFl) {
+          gapTop = Math.max(beforeFl.rect.top + 36, beforeFl.screenTop - pitch);
+        }
+      } else {
+        gapTop = Math.max(beforeFl.rect.top + 36, beforeFl.screenTop - pitch * (1 + gap.orderInGap));
       }
 
       if (gapTop + 18 <= edRect.top || gapTop >= edRect.bottom) continue;
       visibleEditCount++;
 
-      const badge = document.createElement('div');
-      badge.className = 'dm-p-badge wip';
-      badge.textContent = '0%';
-      badge.title = `Missing ${gap.targetPara.label} — click in the blank space and type, or click to copy`;
-      badge.style.left = `${marginLeft}px`;
-      badge.style.top = `${gapTop}px`;
-      badge.addEventListener('click', () => {
-        navigator.clipboard?.writeText(gap.targetPara.text);
-        showToast(`Copied ${gap.targetPara.label} ✓`);
-      });
-      frag.appendChild(badge);
+      if (canPlaceBadge(gapTop)) {
+        placedBadgeTops.push(gapTop);
+        const badge = document.createElement('div');
+        badge.className = 'dm-p-badge wip';
+        badge.textContent = '0%';
+        badge.title = `Missing ${gap.targetPara.label} — click in the blank space and type, or click to copy`;
+        badge.style.left = `${marginLeft}px`;
+        badge.style.top = `${gapTop}px`;
+        badge.addEventListener('click', () => {
+          navigator.clipboard?.writeText(gap.targetPara.text);
+          showToast(`Copied ${gap.targetPara.label} ✓`);
+        });
+        frag.appendChild(badge);
+      }
 
-      const cH = Math.max(15, Math.round((afterFl.line.fontSize || 15) * 1.15));
+      const cH = Math.max(15, Math.round((refFl.line.fontSize || 15) * 1.15));
       const hideTick =
         overlapsGhost(tickX - 6, gapTop - 10, 14, cH + 12) ||
-        (ghostPlan?.mode === 'inline' &&
-          ghostPlan.paraIdx === gap.targetPara.idx);
+        (ghostPlan?.mode === 'inline' && ghostPlan.paraIdx === gap.targetPara.idx);
 
       if (!hideTick) {
         const tick = document.createElement('div');
@@ -1111,7 +1182,7 @@
 
     $nextBtn.textContent = visibleEditCount > 0 ? `Next (${visibleEditCount})` : 'Done';
 
-    // 3. Render inline translucent cyan schematic ghost (pure schematic — zero floating popup bubbles!)
+    // 3. Render inline translucent graphite tracing-paper ghost
     if (ghostPlan?.mode === 'inline') {
       ghostPlan.lines.forEach((gl, li) => {
         const div = document.createElement('div');
@@ -1139,38 +1210,146 @@
     $liveLayer.replaceChildren(frag);
   }
 
-  function updateLiveProgressMeter(alignedParas) {
+  function updateLiveProgressMeter(stream) {
     if (state.fullBlueprint) {
       let matched = 0, total = 0;
       state.fullBlueprint.blocks.forEach((blk, idx) => {
         const ov = state.liveParaOverrides.get(idx);
-        if (ov) {
-          matched += ov.alignment.stats.matched;
-          total += ov.alignment.stats.totalTarget;
+        if (ov && ov.stats) {
+          matched += ov.stats.matched;
+          total += ov.stats.totalTarget;
         } else {
           matched += blk.stats.matched;
           total += blk.stats.totalTarget;
         }
       });
-      const pct = total > 0 ? Math.round((matched / total) * 100) : 100;
+      const pct = total > 0 ? Math.min(100, Math.round((matched / total) * 100)) : 100;
       $fill.style.width = `${pct}%`;
       $pct.textContent = `${pct}%`;
-    } else if (alignedParas) {
-      let visMatched = 0, visTarget = 0;
-      for (const ap of alignedParas) {
-        visMatched += ap.alignment.stats.matched;
-        visTarget += ap.alignment.stats.totalTarget;
-      }
-      if (visTarget > 0) {
-        const vp = Math.round((visMatched / visTarget) * 100);
+    } else if (stream && stream.alignment) {
+      const st = stream.alignment.stats;
+      if (st.totalTarget > 0) {
+        const vp = Math.min(100, Math.round((st.matched / st.totalTarget) * 100));
         $fill.style.width = `${vp}%`;
         $pct.textContent = `${vp}%`;
       }
     }
   }
 
-  function computeCursorGhost(alignedParas, missingGaps, edRect) {
-    // Stay completely out of the way while user is actively drag-selecting text!
+  function layoutGhostLines(ghostText, refFl, bodyLeftX, allLines, cRect, edRect, isBlankLine) {
+    const pageRect = refFl.rect;
+    const fontStr = refFl.line.font || `${Math.round(cRect.height * 0.9)}px Arial`;
+    const fontSizePx = refFl.line.fontSize || Math.max(12, cRect.height * 0.88);
+    const linePitch = refFl.page.linePitch || Math.max(24, cRect.height * 1.8);
+    const bodyLeftScreenX = pageRect.left + (bodyLeftX || 96);
+    const maxRightX = Math.min(
+      pageRect.right - 20,
+      Math.max(pageRect.right - 92, ...allLines.slice(0, 40).map(fl => fl.screenRight))
+    );
+
+    measureCtx.font = fontStr;
+    const startX0 = cRect.left + 2.5;
+    const availW0 = Math.max(20, maxRightX - startX0);
+    const availWCont = Math.max(140, maxRightX - bodyLeftScreenX);
+
+    const exactBaseScreenY = isBlankLine
+      ? (cRect.top + cRect.height * 0.80)
+      : (refFl.rect.top + refFl.line.baseY);
+    const cssLineH = Math.max(12, Math.round(fontSizePx * 1.0));
+    const baselineOffsetFromBoxTop = Math.round(fontSizePx * 0.90);
+    const lineBoxH = Math.min(Math.max(14, linePitch - 1), Math.max(cssLineH + 3, Math.round(fontSizePx * 1.22)));
+
+    // Never spill wrapped ghost line 2 on top of an existing real text line below!
+    let MAX_GHOST_LINES = 2;
+    const firstBoxTop = Math.round(exactBaseScreenY - baselineOffsetFromBoxTop);
+    const nextRealBelow = allLines.find(fl =>
+      fl !== refFl &&
+      fl.page.uid === refFl.page.uid &&
+      fl.screenTop > firstBoxTop + lineBoxH * 0.5
+    );
+    if (nextRealBelow) {
+      const line2Top = Math.round(exactBaseScreenY + linePitch - baselineOffsetFromBoxTop);
+      const line2Bottom = line2Top + lineBoxH;
+      if (line2Bottom > nextRealBelow.screenTop + 1 && line2Top < nextRealBelow.screenBottom - 1) {
+        MAX_GHOST_LINES = 1;
+      }
+    }
+
+    const ghostLines = [];
+    let rem = ghostText;
+    let isFirst = true;
+
+    while (rem.length > 0 && ghostLines.length < MAX_GHOST_LINES) {
+      const maxW = isFirst ? availW0 : availWCont;
+      const xPos = isFirst ? startX0 : bodyLeftScreenX;
+
+      if (measureCtx.measureText(rem).width <= maxW) {
+        ghostLines.push({ text: rem, x: xPos, isCont: !isFirst });
+        rem = '';
+        break;
+      }
+
+      const firstWordMatch = /^(\s*\S+)/.exec(rem);
+      if (isFirst && firstWordMatch && measureCtx.measureText(firstWordMatch[1]).width > maxW && availW0 < availWCont * 0.45) {
+        isFirst = false;
+        continue;
+      }
+
+      let cut = rem.length;
+      while (cut > 1 && measureCtx.measureText(rem.slice(0, cut)).width > maxW) {
+        const sp = rem.lastIndexOf(' ', cut - 1);
+        if (sp > 0) cut = sp;
+        else break;
+      }
+      if (measureCtx.measureText(rem.slice(0, cut)).width > maxW) {
+        while (cut > 1 && measureCtx.measureText(rem.slice(0, cut)).width > maxW) cut--;
+      }
+
+      let chunk = rem.slice(0, cut);
+      rem = rem.slice(cut).replace(/^\s+/, '');
+      if (ghostLines.length === MAX_GHOST_LINES - 1 && rem.length > 0) {
+        chunk = chunk.replace(/\s+$/, '') + ' …';
+      }
+      ghostLines.push({ text: chunk, x: xPos, isCont: !isFirst });
+      isFirst = false;
+    }
+
+    const positionedLines = [];
+    const curLineIdx = allLines.indexOf(refFl);
+    ghostLines.forEach((gl, li) => {
+      const lineOffset = (!gl.isCont) ? 0 : (ghostLines[0].isCont ? li + 1 : li);
+      const boxTop = Math.round(exactBaseScreenY + lineOffset * linePitch - baselineOffsetFromBoxTop);
+      if (boxTop > edRect.bottom - 10) return;
+      const textW = measureCtx.measureText(gl.text).width;
+      const fillsToWrap = !gl.isCont && ghostLines.length > 1;
+      let boxW = fillsToWrap
+        ? Math.max(40, maxRightX - gl.x + 12)
+        : Math.min(maxRightX - gl.x + 12, Math.max(24, textW + 14));
+      if (!isBlankLine && curLineIdx >= 0 && !fillsToWrap) {
+        const underFl = allLines[curLineIdx + lineOffset];
+        if (underFl) {
+          const rightEdge = gl.x + boxW;
+          for (const uw of underFl.line.words) {
+            const uLeft = underFl.rect.left + uw.x;
+            const uRight = uLeft + uw.w;
+            if (rightEdge > uLeft + 1 && rightEdge < uRight + 2) {
+              boxW = Math.min(maxRightX - gl.x + 12, (uRight - gl.x) + 6);
+              break;
+            }
+          }
+        }
+      }
+      positionedLines.push({
+        text: gl.text,
+        isCont: gl.isCont,
+        rect: { left: gl.x, top: boxTop, width: boxW, height: lineBoxH, right: gl.x + boxW, bottom: boxTop + lineBoxH }
+      });
+    });
+
+    return { fontStr, fontSizePx, cssLineH, positionedLines };
+  }
+
+  function computeCursorGhost(stream, edRect) {
     if (hasActiveTextSelection()) return null;
 
     const caretEl =
@@ -1187,173 +1366,120 @@
     const cRect = caretEl.getBoundingClientRect();
     if (!cRect || cRect.height < 6 || cRect.top < edRect.top || cRect.top > edRect.bottom) return null;
 
+    const { words, bodyLines, bodyLeftX, targetTokens, alignment, missingGaps, allowLeadSkip, allowTrailSkip } = stream;
     const cursorMidY = cRect.top + cRect.height / 2;
-    let hitAp = null;
+
+    // 1. Find the visible text line matching the caret's vertical center
     let hitLine = null;
     let bestDy = Infinity;
-    let isTrailingEmptyLine = false;
-
-    for (const ap of alignedParas) {
-      if (ap.isDeleteBlock || !ap.targetPara) continue;
-      for (const fl of ap.canvasPara.lines) {
-        const midY = (fl.screenTop + fl.screenBottom) / 2;
-        const dy = Math.abs(midY - cursorMidY);
-        if (dy < Math.max(12, fl.line.h * 0.85) && dy < bestDy) {
-          bestDy = dy;
-          hitAp = ap;
-          hitLine = fl;
-        }
+    for (const fl of bodyLines) {
+      const midY = (fl.screenTop + fl.screenBottom) / 2;
+      const dy = Math.abs(midY - cursorMidY);
+      if (dy < Math.max(12, fl.line.h * 0.85) && dy < bestDy) {
+        bestDy = dy;
+        hitLine = fl;
       }
     }
 
-    // Fallback 1: cursor on a blank line inside a missing-paragraph gap
-    if (!hitAp && missingGaps && missingGaps.length > 0) {
-      let hitGap = null;
+    // 2. If caret is on a BLANK LINE (no text on that Y), check missing-paragraph gaps FIRST, then trailing blank line!
+    if (!hitLine) {
       for (const gap of missingGaps) {
-        const afterLines = gap.afterAp?.canvasPara?.lines;
-        if (!afterLines || !afterLines.length) continue;
-        const afterFl = afterLines[afterLines.length - 1];
-        const beforeFl = gap.beforeAp?.canvasPara?.lines?.[0] || null;
-        const pitch = afterFl.page.linePitch || 32;
-        const minY = afterFl.screenBottom - 2;
+        const afterFl = gap.afterLine;
+        const beforeFl = gap.beforeLine;
+        const refFl = afterFl || beforeFl;
+        if (!refFl) continue;
+        const pitch = refFl.page.linePitch || 32;
+        const minY = afterFl ? (afterFl.screenBottom - 2) : (beforeFl.screenTop - pitch * 4.5);
         const maxY = beforeFl ? (beforeFl.screenTop + 4) : (afterFl.screenBottom + pitch * 4.5);
         if (cursorMidY >= minY && cursorMidY <= maxY) {
-          hitGap = { gap, refFl: afterFl };
-          break;
+          const lay = layoutGhostLines(gap.targetPara.text, refFl, bodyLeftX, bodyLines, cRect, edRect, true);
+          return {
+            mode: 'inline',
+            paraIdx: gap.targetPara.idx,
+            rawLen: gap.targetPara.text.length,
+            fontStr: lay.fontStr,
+            fontSizePx: lay.fontSizePx,
+            lineH: lay.cssLineH,
+            lines: lay.positionedLines,
+            caretPos: { left: cRect.left, top: cRect.top },
+            skipWordIdx: -1
+          };
         }
       }
-      if (hitGap) {
-        const { gap, refFl } = hitGap;
-        const pageRect = refFl.rect;
-        const fontStr = refFl.line.font || `${Math.round(cRect.height * 0.9)}px Arial`;
-        const fontSizePx = refFl.line.fontSize || Math.max(12, cRect.height * 0.88);
-        const linePitch = refFl.page.linePitch || Math.max(24, cRect.height * 1.8);
-        const bodyLeftScreenX = pageRect.left + (gap.afterAp.canvasPara.bodyLeftX || 96);
-        const maxRightX = Math.min(
-          pageRect.right - 20,
-          Math.max(pageRect.right - 92, ...gap.afterAp.canvasPara.lines.map(fl => fl.screenRight))
-        );
-        measureCtx.font = fontStr;
-        const startX0 = cRect.left + 2.5;
-        const availW0 = Math.max(60, maxRightX - startX0);
-        const availWCont = Math.max(140, maxRightX - bodyLeftScreenX);
 
-        const ghostLines = [];
-        let rem = gap.targetPara.text;
-        let isFirst = true;
-        while (rem.length > 0 && ghostLines.length < 2) {
-          const maxW = isFirst ? availW0 : availWCont;
-          const xPos = isFirst ? startX0 : bodyLeftScreenX;
-          if (measureCtx.measureText(rem).width <= maxW) {
-            ghostLines.push({ text: rem, x: xPos, isCont: !isFirst });
-            rem = '';
-            break;
+      // Check if caret is on a blank line right below a line whose slot has missing tokens
+      let prevLine = null;
+      for (const fl of bodyLines) {
+        if (fl.screenBottom <= cursorMidY + 4) prevLine = fl;
+        else break;
+      }
+      if (prevLine) {
+        const pitch = prevLine.page.linePitch || 32;
+        const dy = cursorMidY - ((prevLine.screenTop + prevLine.screenBottom) / 2);
+        if (dy > pitch * 0.45 && dy < pitch * 2.4) {
+          let endSlot = 0;
+          for (let i = 0; i < words.length; i++) {
+            if (words[i].fl === prevLine || bodyLines.indexOf(words[i].fl) < bodyLines.indexOf(prevLine)) {
+              endSlot = i + 1;
+            }
           }
-          let cut = rem.length;
-          while (cut > 1 && measureCtx.measureText(rem.slice(0, cut)).width > maxW) {
-            const sp = rem.lastIndexOf(' ', cut - 1);
-            if (sp > 0) cut = sp;
-            else break;
-          }
-          if (measureCtx.measureText(rem.slice(0, cut)).width > maxW) {
-            while (cut > 1 && measureCtx.measureText(rem.slice(0, cut)).width > maxW) cut--;
-          }
-          let chunk = rem.slice(0, cut);
-          rem = rem.slice(cut).replace(/^\s+/, '');
-          if (ghostLines.length === 1 && rem.length > 0) chunk = chunk.replace(/\s+$/, '') + ' …';
-          ghostLines.push({ text: chunk, x: xPos, isCont: !isFirst });
-          isFirst = false;
-        }
-
-        const exactBaseScreenY = cRect.top + cRect.height * 0.80;
-        const cssLineH = Math.max(12, Math.round(fontSizePx * 1.0));
-        const baselineOffsetFromBoxTop = Math.round(fontSizePx * 0.90);
-        const lineBoxH = Math.min(Math.max(14, linePitch - 1), Math.max(cssLineH + 3, Math.round(fontSizePx * 1.22)));
-        const positionedLines = [];
-        ghostLines.forEach((gl, li) => {
-          const boxTop = Math.round(exactBaseScreenY + li * linePitch - baselineOffsetFromBoxTop);
-          if (boxTop > edRect.bottom - 10) return;
-          const textW = measureCtx.measureText(gl.text).width;
-          const boxW = gl.isCont
-            ? Math.min(maxRightX - gl.x + 10, Math.max(40, textW + 18))
-            : Math.max(40, maxRightX - gl.x + 12);
-          positionedLines.push({
-            text: gl.text,
-            isCont: gl.isCont,
-            rect: { left: gl.x, top: boxTop, width: boxW, height: lineBoxH, right: gl.x + boxW, bottom: boxTop + lineBoxH }
+          const ghost = Engine.getCursorGhostFromAlignment(words, alignment, endSlot, false, {
+            onBlankLine: true,
+            targetTokens
           });
-        });
-
-        return {
-          mode: 'inline',
-          paraIdx: gap.targetPara.idx,
-          rawLen: gap.targetPara.text.length,
-          fontStr,
-          fontSizePx,
-          lineH: cssLineH,
-          lines: positionedLines,
-          caretPos: { left: cRect.left, top: cRect.top },
-          skipWord: null
-        };
-      }
-    }
-
-    // Fallback 2: cursor on a brand-new empty line right below the last line of an unfinished paragraph
-    if (!hitAp) {
-      for (const ap of alignedParas) {
-        if (ap.isDeleteBlock || !ap.targetPara || !ap.canvasPara.lines.length) continue;
-        const lastFl = ap.canvasPara.lines[ap.canvasPara.lines.length - 1];
-        const pitch = lastFl.page.linePitch || 32;
-        const dy = cursorMidY - ((lastFl.screenTop + lastFl.screenBottom) / 2);
-        if (dy > pitch * 0.55 && dy < pitch * 1.45 && ap.alignment.slotGhosts[ap.canvasPara.words.length]?.length > 0) {
-          hitAp = ap;
-          hitLine = lastFl;
-          isTrailingEmptyLine = true;
-          break;
+          if (ghost && ghost.ghostText && !ghost.hasWrongImmediatelyAhead) {
+            const lay = layoutGhostLines(ghost.ghostText, prevLine, bodyLeftX, bodyLines, cRect, edRect, true);
+            return {
+              mode: 'inline',
+              paraIdx: ghost.ghostParaIdx,
+              rawLen: ghost.ghostText.length,
+              fontStr: lay.fontStr,
+              fontSizePx: lay.fontSizePx,
+              lineH: lay.cssLineH,
+              lines: lay.positionedLines,
+              caretPos: { left: cRect.left, top: cRect.top },
+              skipWordIdx: -1
+            };
+          }
         }
       }
+      return null;
     }
-    if (!hitAp || !hitLine) return null;
 
-    const words = hitAp.canvasPara.words;
+    // 3. Caret is on an existing text line `hitLine` — locate exact `cursorSlot` in the flat word stream!
     const localCursorX = cRect.left - hitLine.rect.left;
-    let cursorSlot = isTrailingEmptyLine ? words.length : 0;
+    const hitBodyLineIdx = bodyLines.indexOf(hitLine);
+    let cursorSlot = 0;
     let touchedWord = false;
     let splitWordIdx = -1;
 
-    if (!isTrailingEmptyLine) {
-      for (let i = 0; i < words.length; i++) {
-        const w = words[i];
-        if (w.fl === hitLine) {
-          const wLeft = w.x;
-          const wRight = w.x + w.w;
-          if (localCursorX >= wRight - 1.5) {
-            cursorSlot = i + 1;
-            touchedWord = (localCursorX - wRight) <= 3.0;
-          } else if (localCursorX > wLeft + Math.min(3.5, w.w * 0.3) && localCursorX < wRight - 1.5) {
-            // Cursor is inside a glued token (e.g. user typed "cos" directly against "In" -> "cos|In")!
-            splitWordIdx = i;
-            cursorSlot = i + 1;
-            touchedWord = true;
-            break;
-          } else {
-            break;
-          }
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (w.bodyLineIdx < hitBodyLineIdx) {
+        cursorSlot = i + 1;
+      } else if (w.bodyLineIdx === hitBodyLineIdx) {
+        const wLeft = w.x;
+        const wRight = w.x + w.w;
+        if (localCursorX >= wRight - 1.5) {
+          cursorSlot = i + 1;
+          touchedWord = (localCursorX - wRight) <= 3.0;
+        } else if (localCursorX > wLeft + Math.min(3.5, w.w * 0.3) && localCursorX < wRight - 1.5) {
+          splitWordIdx = i;
+          cursorSlot = i + 1;
+          touchedWord = true;
+          break;
         } else {
-          const lineIdxOfW = hitAp.canvasPara.lines.indexOf(w.fl);
-          const curLineIdx = hitAp.canvasPara.lines.indexOf(hitLine);
-          if (lineIdxOfW < curLineIdx) cursorSlot = i + 1;
-          else break;
+          break;
         }
+      } else {
+        break;
       }
     }
 
-    // If cursor sits strictly INSIDE a word token (like "cos|In" or "observatories?|In" when user deleted
-    // a phrase's trailing space and is typing right against the next word), virtually split that token at
-    // the exact caret pixel X and re-align so prefix trimming works and "In" never leaks into the ghost!
-    let evalPara = hitAp.canvasPara;
-    let evalAlignment = hitAp.alignment;
-    if (splitWordIdx >= 0 && hitAp.alignment.wordStates[splitWordIdx] === 'wrong') {
+    // Virtual cursor-split when caret sits strictly inside a glued word (e.g. "cos|In" or "essay,|I")
+    let evalWords = words;
+    let evalAlignment = alignment;
+    if (splitWordIdx >= 0 && alignment.wordStates[splitWordIdx] === 'wrong') {
       const sw = words[splitWordIdx];
       const relX = localCursorX - sw.x;
       measureCtx.font = hitLine.line.font || '15px Arial';
@@ -1372,159 +1498,67 @@
           strict: Engine.normalizeQuotes(txt).trim(),
           loose: Engine.normalizeQuotes(txt).toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
         });
-        const vWords = [
+        evalWords = [
           ...words.slice(0, splitWordIdx),
           makeVirtWord(leftTxt),
           makeVirtWord(rightTxt),
           ...words.slice(splitWordIdx + 1)
         ];
-        evalPara = { ...hitAp.canvasPara, words: vWords };
-        evalAlignment = Engine.alignCanvasWordsToTarget(vWords, hitAp.targetPara.text, {
-          isContinuationTop: hitAp.canvasPara.isContinuationTop,
-          isTruncatedBottom: hitAp.canvasPara.isTruncatedBottom
+        evalAlignment = Engine.alignWordStreamAffine(evalWords, targetTokens, {
+          allowLeadSkip,
+          allowTrailSkip
         });
         cursorSlot = splitWordIdx + 1;
         touchedWord = true;
       }
     }
 
-    const ghost = Engine.getCursorGhostFromAlignment(evalPara, evalAlignment, cursorSlot, touchedWord);
-    // Only hide the glued word's red box while actively typing a non-empty ghost! If both sides match
-    // and ONLY the space between them is missing (e.g. "essay,|I" or "historian?|In"), keep it red until Space is pressed!
-    const skipWord =
+    const beforeNextParaWord =
+      cursorSlot < evalWords.length &&
+      evalWords[cursorSlot].fl === hitLine &&
+      (cursorSlot === 0 || evalWords[cursorSlot - 1].fl !== hitLine);
+
+    const ghost = Engine.getCursorGhostFromAlignment(evalWords, evalAlignment, cursorSlot, touchedWord, {
+      onBlankLine: false,
+      beforeNextParaWord,
+      targetTokens
+    });
+
+    const skipWordIdx =
       splitWordIdx >= 0 &&
       ghost &&
       ghost.ghostText &&
       !ghost.hasWrongImmediatelyAhead &&
       (evalAlignment.wordStates[splitWordIdx] === 'matched' || ghost.prefixTrim > 0)
-        ? { paraIdx: hitAp.targetPara.idx, wordIdx: splitWordIdx }
-        : null;
+        ? splitWordIdx
+        : -1;
+
     if (!ghost || !ghost.ghostText) {
-      return { mode: 'complete', paraIdx: hitAp.targetPara.idx, rawLen: 0, x: cRect.left, y: cRect.top, skipWord: null };
+      return {
+        mode: 'complete',
+        paraIdx: ghost?.ghostParaIdx ?? -1,
+        rawLen: 0,
+        x: cRect.left,
+        y: cRect.top,
+        skipWordIdx: -1
+      };
     }
 
-    // Pure schematic rule: if undeleted red text is still sitting at your cursor (ahead OR behind),
-    // stay completely quiet so you can delete the red text cleanly first!
     if (ghost.hasWrongImmediatelyAhead) {
       return null;
     }
 
-    const pageRect = hitLine.rect;
-    const fontStr = hitLine.line.font || `${Math.round(cRect.height * 0.9)}px Arial`;
-    const fontSizePx = hitLine.line.fontSize || Math.max(12, cRect.height * 0.88);
-    const linePitch = hitLine.page.linePitch || Math.max(24, cRect.height * 1.8);
-    const bodyLeftScreenX = pageRect.left + (hitAp.canvasPara.bodyLeftX || 96);
-    const maxRightX = Math.min(
-      pageRect.right - 20,
-      Math.max(pageRect.right - 92, ...hitAp.canvasPara.lines.map(fl => fl.screenRight))
-    );
-
-    measureCtx.font = fontStr;
-    const startX0 = cRect.left + 2.5;
-    const availW0 = Math.max(20, maxRightX - startX0);
-    const availWCont = Math.max(140, maxRightX - bodyLeftScreenX);
-
-    // Word-wrap cleanly across at most 2 lines — NEVER chop a word mid-letter!
-    const ghostLines = [];
-    let rem = ghost.ghostText;
-    let isFirst = true;
-    const MAX_GHOST_LINES = 2;
-
-    while (rem.length > 0 && ghostLines.length < MAX_GHOST_LINES) {
-      const maxW = isFirst ? availW0 : availWCont;
-      const xPos = isFirst ? startX0 : bodyLeftScreenX;
-
-      if (measureCtx.measureText(rem).width <= maxW) {
-        ghostLines.push({ text: rem, x: xPos, isCont: !isFirst });
-        rem = '';
-        break;
-      }
-
-      // Check if even the very first word doesn't fit on Line 1 (near right margin) -> wrap whole word to Line 2!
-      const firstWordMatch = /^(\s*\S+)/.exec(rem);
-      if (isFirst && firstWordMatch && measureCtx.measureText(firstWordMatch[1]).width > maxW && availW0 < availWCont * 0.45) {
-        isFirst = false;
-        continue;
-      }
-
-      let cut = rem.length;
-      while (cut > 1 && measureCtx.measureText(rem.slice(0, cut)).width > maxW) {
-        const sp = rem.lastIndexOf(' ', cut - 1);
-        if (sp > 0) cut = sp;
-        else break;
-      }
-      // If a single mega-word still exceeds maxW, hard-trim safely
-      if (measureCtx.measureText(rem.slice(0, cut)).width > maxW) {
-        while (cut > 1 && measureCtx.measureText(rem.slice(0, cut)).width > maxW) cut--;
-      }
-
-      let chunk = rem.slice(0, cut);
-      rem = rem.slice(cut).replace(/^\s+/, '');
-      if (ghostLines.length === MAX_GHOST_LINES - 1 && rem.length > 0) {
-        chunk = chunk.replace(/\s+$/, '') + ' …';
-      }
-      ghostLines.push({ text: chunk, x: xPos, isCont: !isFirst });
-      isFirst = false;
-    }
-
-    // Align the CSS text baseline directly to Google Docs' exact canvas baseline (`hitLine.rect.top + hitLine.line.baseY`)!
-    // In Arial/Times with `line-height: 1.0`, the CSS alphabetic baseline sits at ~0.91 * fontSizePx below boxTop.
-    const exactBaseScreenY = isTrailingEmptyLine
-      ? (cRect.top + cRect.height * 0.80)
-      : (hitLine.rect.top + hitLine.line.baseY);
-    const cssLineH = Math.max(12, Math.round(fontSizePx * 1.0));
-    const baselineOffsetFromBoxTop = Math.round(fontSizePx * 0.90);
-    const lineBoxH = Math.min(Math.max(14, linePitch - 1), Math.max(cssLineH + 3, Math.round(fontSizePx * 1.22)));
-
-    const positionedLines = [];
-    const curLineIdxInPara = hitAp.canvasPara.lines.indexOf(hitLine);
-    ghostLines.forEach((gl, li) => {
-      const lineOffset = (!gl.isCont) ? 0 : (ghostLines[0].isCont ? li + 1 : li);
-      const boxTop = Math.round(exactBaseScreenY + lineOffset * linePitch - baselineOffsetFromBoxTop);
-      if (boxTop > edRect.bottom - 10) return;
-      const textW = measureCtx.measureText(gl.text).width;
-      let boxW = gl.isCont
-        ? Math.min(maxRightX - gl.x + 10, Math.max(40, textW + 18))
-        : Math.max(40, maxRightX - gl.x + 12);
-      // On wrapped Line 2, never slice an underlying word in half (e.g. "his|torians" -> snap cleanly past "historians")!
-      if (gl.isCont && curLineIdxInPara >= 0) {
-        const underFl = hitAp.canvasPara.lines[curLineIdxInPara + lineOffset];
-        if (underFl) {
-          const rightEdge = gl.x + boxW;
-          for (const uw of underFl.line.words) {
-            const uLeft = underFl.rect.left + uw.x;
-            const uRight = uLeft + uw.w;
-            if (rightEdge > uLeft + 1 && rightEdge < uRight + 2) {
-              boxW = Math.min(maxRightX - gl.x + 12, (uRight - gl.x) + 6);
-              break;
-            }
-          }
-        }
-      }
-      positionedLines.push({
-        text: gl.text,
-        isCont: gl.isCont,
-        rect: {
-          left: gl.x,
-          top: boxTop,
-          width: boxW,
-          height: lineBoxH,
-          right: gl.x + boxW,
-          bottom: boxTop + lineBoxH
-        }
-      });
-    });
-
+    const lay = layoutGhostLines(ghost.ghostText, hitLine, bodyLeftX, bodyLines, cRect, edRect, false);
     return {
       mode: 'inline',
-      paraIdx: hitAp.targetPara.idx,
+      paraIdx: ghost.ghostParaIdx,
       rawLen: ghost.ghostText.length,
-      fontStr,
-      fontSizePx,
-      lineH: cssLineH,
-      lines: positionedLines,
+      fontStr: lay.fontStr,
+      fontSizePx: lay.fontSizePx,
+      lineH: lay.cssLineH,
+      lines: lay.positionedLines,
       caretPos: { left: cRect.left, top: cRect.top },
-      skipWord
+      skipWordIdx
     };
   }
 
@@ -1561,7 +1595,7 @@
           ed.scrollBy({ top: target.top - (edRect.top + edRect.height * 0.35), behavior: 'smooth' });
         }
       }
-      showToast(target.kind === 'insert' ? 'Click at cyan + and type!' : 'Select red text and delete!');
+      showToast(target.kind === 'insert' ? 'Click at + and type' : 'Select red text and delete');
     } else {
       const ed = document.querySelector('.kix-appview-editor');
       if (ed) {
@@ -1588,16 +1622,9 @@
       let stats = blk.stats;
       let tokens = blk.updatedTokens;
       let status = blk.status;
-      if (ov) {
-        stats = ov.alignment.stats;
-        tokens = [];
-        const cw = ov.canvasPara.words;
-        for (let slot = 0; slot <= cw.length; slot++) {
-          for (const gw of ov.alignment.slotGhosts[slot]) tokens.push({ state: 'ghost', text: gw });
-          if (slot < cw.length && ov.alignment.wordStates[slot] === 'matched') {
-            tokens.push({ state: 'matched', text: cw[slot].text });
-          }
-        }
+      if (ov && ov.stats && ov.updatedTokens) {
+        stats = ov.stats;
+        tokens = ov.updatedTokens;
         status = stats.wrong === 0 && stats.missing === 0 && !blk.isMoved ? 'complete' : blk.isMoved ? 'moved' : 'active';
       }
       const pctBlk = stats.totalTarget > 0 ? Math.round((stats.matched / stats.totalTarget) * 100) : 0;
