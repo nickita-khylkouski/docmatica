@@ -158,6 +158,13 @@
     const bodyLeftX = wideLefts.length
       ? wideLefts[Math.floor(wideLefts.length * 0.25)]
       : 96;
+    const wideRights = flatLines
+      .filter(fl => fl.line.w > fl.page.width * 0.42 && !/^#?\d+:/.test(fl.line.text.trim()))
+      .map(fl => fl.line.x + fl.line.w)
+      .sort((a, b) => a - b);
+    const bodyRightX = wideRights.length
+      ? wideRights[Math.floor(wideRights.length * 0.80)]
+      : (816 - bodyLeftX);
 
     const groups = [];
     let cur = null;
@@ -274,6 +281,19 @@
         } else if (!isCentered && (prevCentered || prevRight)) {
           startNew = true;
         } else if (samePage && vGap > linePitch * 1.42) {
+          startNew = true;
+        } else if (
+          samePage &&
+          prev &&
+          !prevTitleStart &&
+          !isCentered &&
+          !prevCentered &&
+          /[.!?]["'\u201D\u2019]?$/.test(prevTxt) &&
+          line.words.length > 0 &&
+          (prev.line.x + prev.line.w + 10 + line.words[0].w) < (bodyRightX - 24)
+        ) {
+          // Hard paragraph break (Enter with zero extra gap & no Tab indent):
+          // first word of this line would easily have fit on the previous line!
           startNew = true;
         }
         // Multi-line centered title (#1: Do we gain... / Discuss with reference...) stays together!
@@ -701,6 +721,59 @@
       usedTp.add(c.ti);
     }
 
+    // Pass 2: Sandwiched / in-progress new paragraph matching!
+    // When the user deletes a whole paragraph and starts typing it from scratch ("T", "To", "To appreciate..."),
+    // full-paragraph Dice/Jaccard is < 0.34 for the first ~30 words. Match it cleanly to the missing
+    // target paragraph in that exact order slot so ghost text never drops out from character #1!
+    for (let idx = 0; idx < canvasParas.length; idx++) {
+      const cp = canvasParas[idx];
+      if (cp.isPageChrome || cpToTp.has(cp.idx)) continue;
+      const cpKind = guessCanvasKind(cp);
+
+      let prevTi = -1;
+      for (let k = idx - 1; k >= 0; k--) {
+        const pm = cpToTp.get(canvasParas[k].idx);
+        if (pm) { prevTi = pm.tp.idx; break; }
+      }
+      let nextTi = targetParas.length;
+      for (let k = idx + 1; k < canvasParas.length; k++) {
+        const nm = cpToTp.get(canvasParas[k].idx);
+        if (nm) { nextTi = nm.tp.idx; break; }
+      }
+      if (nextTi <= prevTi + 1) continue;
+
+      const slotTps = [];
+      for (let ti = prevTi + 1; ti < nextTi; ti++) {
+        if (!usedTp.has(ti) && targetParas[ti].kind === cpKind) {
+          slotTps.push(targetParas[ti]);
+        }
+      }
+      if (!slotTps.length) continue;
+
+      const cpNorm = normalizeForCompare(cp.text);
+      let bestTp = null;
+      let bestScore = 0;
+      for (const tp of slotTps) {
+        const tpNorm = normalizeForCompare(tp.text);
+        if (cpNorm.length >= 1 && tpNorm.startsWith(cpNorm)) {
+          bestTp = tp; bestScore = 0.99; break;
+        }
+        const head = tp.text.slice(0, Math.max(80, cp.text.length * 1.8));
+        const headSim = paraSimilarity(cp.text, head);
+        if (headSim >= 0.28 && headSim > bestScore) {
+          bestTp = tp; bestScore = headSim;
+        }
+      }
+      if (!bestTp && slotTps.length === 1 && cpKind === 'body' && cp.words.length <= 4 && nextTi < targetParas.length) {
+        bestTp = slotTps[0];
+        bestScore = 0.2;
+      }
+      if (bestTp) {
+        cpToTp.set(cp.idx, { tp: bestTp, sim: bestScore });
+        usedTp.add(bestTp.idx);
+      }
+    }
+
     const alignedParas = canvasParas.map(cp => {
       if (cp.isPageChrome) {
         // Running page headers/footers on Page 2+ are page chrome — leave them untouched (never red-delete!)
@@ -741,7 +814,39 @@
       };
     });
 
-    return { alignedParas, targetParas };
+    // Detect completely missing target paragraphs sandwiched between two visible matched paragraphs
+    // or trailing when there is blank space below on the last visible page.
+    const missingGaps = [];
+    const matchedAps = alignedParas.filter(ap => !ap.isDeleteBlock && ap.targetPara && !ap.canvasPara.isPageChrome);
+    for (let i = 0; i + 1 < matchedAps.length; i++) {
+      const a = matchedAps[i];
+      const b = matchedAps[i + 1];
+      if (b.targetPara.idx > a.targetPara.idx + 1) {
+        let orderInGap = 0;
+        for (let ti = a.targetPara.idx + 1; ti < b.targetPara.idx; ti++) {
+          if (usedTp.has(ti)) continue;
+          const tp = targetParas[ti];
+          if (tp.kind === 'header' && ti === 0) continue;
+          missingGaps.push({ targetPara: tp, afterAp: a, beforeAp: b, orderInGap });
+          orderInGap++;
+        }
+      }
+    }
+    if (matchedAps.length > 0) {
+      const lastAp = matchedAps[matchedAps.length - 1];
+      const lastFl = lastAp.canvasPara.lines[lastAp.canvasPara.lines.length - 1];
+      const hasBlankSpaceBelow = lastFl && lastFl.line.baseY < (lastFl.page.height || 1056) - 220;
+      const lastVisiblePageUid = flatLines.length ? flatLines[flatLines.length - 1].page.uid : null;
+      const isOnLastVisiblePage = lastFl && lastFl.page.uid === lastVisiblePageUid;
+      if (!lastAp.canvasPara.isTruncatedBottom && hasBlankSpaceBelow && isOnLastVisiblePage) {
+        const nextTi = lastAp.targetPara.idx + 1;
+        if (nextTi < targetParas.length && !usedTp.has(nextTi)) {
+          missingGaps.push({ targetPara: targetParas[nextTi], afterAp: lastAp, beforeAp: null, orderInGap: 0 });
+        }
+      }
+    }
+
+    return { alignedParas, targetParas, missingGaps };
   }
 
   /**
