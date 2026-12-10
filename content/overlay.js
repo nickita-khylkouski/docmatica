@@ -67,7 +67,9 @@
     visibleEdits: [],       // ordered visible edit spots for Next Edit compass
     lastGhost: null,        // { paraIdx, textLen, x, y } for completion ✓ pulse
     lastMouse: { x: -9999, y: -9999 },
-    isMouseDown: false
+    isMouseDown: false,
+    hookSeen: false,
+    lastDiag: null
   };
 
   const host = document.createElement('div');
@@ -755,6 +757,16 @@
    * Render Mode 1 (Clean, Zero-Clutter Live Edit + Baseline-Locked Inline Schematic Ghost).
    */
   function renderLiveEdit() {
+    try {
+      renderLiveEditInner();
+    } catch (err) {
+      console.error('[DocMatica] renderLiveEdit error:', err);
+      $nextBtn.textContent = 'Error';
+      $nextBtn.title = String(err && err.message ? err.message : err);
+    }
+  }
+
+  function renderLiveEditInner() {
     state.hoverTargets = [];
     state.visibleEdits = [];
     if (state.viewMode !== 'live' || !state.targetText) {
@@ -767,6 +779,9 @@
     const { flatLines, validPages } = getLiveFlatLines();
     if (!flatLines.length) {
       $liveLayer.innerHTML = '';
+      if (state.hookSeen && state.lastDiag) {
+        $nextBtn.title = `Waiting for canvas text (v${state.lastDiag.hookVersion}, canvases=${state.lastDiag.canvases}, fillText=${state.lastDiag.fillTextCalls}, clipped=${state.lastDiag.clippedOut})`;
+      }
       return;
     }
 
@@ -1341,6 +1356,18 @@
 
   function jumpToNextEdit() {
     if (state.viewMode !== 'live') setViewMode('live');
+    if (!state.pages.some(p => p.lines && p.lines.length > 0)) {
+      window.postMessage({ __docmatica: true, type: 'DOCMATICA_REQUEST_SNAPSHOT' }, '*');
+      if (!state.hookSeen) {
+        showToast('Press Cmd+R to attach DocMatica to this tab');
+      } else if (state.lastDiag) {
+        const d = state.lastDiag;
+        showToast(`Waiting for canvas (v${d.hookVersion} c=${d.canvases} ft=${d.fillTextCalls} cl=${d.clippedOut})`);
+      } else {
+        showToast('Waiting for document text — press Cmd+R if stuck');
+      }
+      return;
+    }
     const caretEl =
       document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') ||
       document.querySelector('.kix-cursor-caret');
@@ -1629,6 +1656,8 @@
     if (ev.source !== window || !ev.data || !ev.data.__docmatica) return;
     if (ev.data.type === 'DOCMATICA_CANVAS_SNAPSHOT') {
       if (cursorOnlyTimer) { clearTimeout(cursorOnlyTimer); cursorOnlyTimer = null; }
+      state.hookSeen = true;
+      if (ev.data.diag) state.lastDiag = ev.data.diag;
       state.pages = ev.data.pages || [];
       if (ev.data.modelText && !state.modelText) {
         state.modelText = ev.data.modelText;
@@ -1687,6 +1716,14 @@
       }
       req();
     }, 650);
+    setTimeout(() => {
+      if (!hasLiveLines()) {
+        if (!state.hookSeen) {
+          $nextBtn.textContent = 'Refresh';
+          $nextBtn.title = 'Press Cmd+R to attach DocMatica to this tab';
+        }
+      }
+    }, 3500);
     setTimeout(() => clearInterval(bootPoll), 30000);
     window.addEventListener('focus', () => { if (!hasLiveLines()) req(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !hasLiveLines()) req(); });

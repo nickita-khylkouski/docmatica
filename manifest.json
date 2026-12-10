@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DocMatica — Blueprint Overlay for Google Docs",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "description": "Litematica-style schematic overlay for Google Docs: highlights where to move, remove, edit, and insert text with smart move detection and speed-optimized edit order.",
   "permissions": ["storage", "activeTab"],
   "host_permissions": ["https://docs.google.com/document/*"],
@@ -20,13 +20,13 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://docs.google.com/document/d/*"],
+      "matches": ["https://docs.google.com/document/d/*", "https://docs.google.com/document/u/*/d/*"],
       "js": ["content/canvas-hook.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://docs.google.com/document/d/*"],
+      "matches": ["https://docs.google.com/document/d/*", "https://docs.google.com/document/u/*/d/*"],
       "js": [
         "engine/diff-engine.js",
         "content/default-blueprint.js",

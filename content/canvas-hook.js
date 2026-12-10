@@ -22,6 +22,8 @@
   const canvasToCtxMap = new WeakMap();
   const path2DBoundsMap = new WeakMap();
   let nextCanvasUid = 1;
+  let diagFillTextCalls = 0;
+  let diagClippedOut = 0;
 
   function getCtxState(ctx) {
     if (ctx && ctx.canvas) canvasToCtxMap.set(ctx.canvas, ctx);
@@ -412,6 +414,7 @@
         const c = this.canvas;
         const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
         if (c && str.length > 0 && alpha >= 0.05 && !isWhiteColor(this.fillStyle)) {
+          diagFillTextCalls++;
           const runs = ensureFreshCanvas(c, true);
           const st = getCtxState(this);
           const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -459,7 +462,8 @@
               if (cwClip >= 4 && chClip >= 4) {
                 const ovX = Math.min(rawX + rawW, st.curClip.right) - Math.max(rawX, st.curClip.left);
                 const ovY = Math.min(rawY + rawH, st.curClip.bottom) - Math.max(rawY, st.curClip.top);
-                if (ovX < rawW * 0.25 || ovY < rawH * 0.35) {
+                if (ovX <= 1 || ovY <= 2) {
+                  diagClippedOut++;
                   continue;
                 }
               }
@@ -753,6 +757,12 @@
         type: 'DOCMATICA_CANVAS_SNAPSHOT',
         modelText: cachedInitialModelText,
         pages,
+        diag: {
+          hookVersion: '2.5.3',
+          canvases: document.querySelectorAll('canvas.kix-canvas-tile-content').length,
+          fillTextCalls: diagFillTextCalls,
+          clippedOut: diagClippedOut
+        },
         ts: Date.now()
       },
       '*'
