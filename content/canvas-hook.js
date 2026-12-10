@@ -453,13 +453,15 @@
             const rawX = baseRawX + prefixW * scaleX;
             const rawW = Math.max(2, wordW * scaleX);
 
-            // Symmetric with clearBand(): only accept runs substantially inside the active clip rect
-            // so untouched neighbor lines grazing a dirty-band clip edge are neither cleared nor duplicated!
             if (st.curClip) {
-              const ovX = Math.min(rawX + rawW, st.curClip.right) - Math.max(rawX, st.curClip.left);
-              const ovY = Math.min(rawY + rawH, st.curClip.bottom) - Math.max(rawY, st.curClip.top);
-              if (ovX < rawW * 0.25 || ovY < rawH * 0.35) {
-                continue;
+              const cwClip = st.curClip.right - st.curClip.left;
+              const chClip = st.curClip.bottom - st.curClip.top;
+              if (cwClip >= 4 && chClip >= 4) {
+                const ovX = Math.min(rawX + rawW, st.curClip.right) - Math.max(rawX, st.curClip.left);
+                const ovY = Math.min(rawY + rawH, st.curClip.bottom) - Math.max(rawY, st.curClip.top);
+                if (ovX < rawW * 0.25 || ovY < rawH * 0.35) {
+                  continue;
+                }
               }
             }
 
@@ -493,6 +495,8 @@
 
           if (c.classList && c.classList.contains('kix-canvas-tile-content')) {
             schedulePublish();
+          } else if (c.width >= 300 && c.height >= 300) {
+            schedulePublish(80);
           }
         }
       } catch (_) {}
@@ -760,7 +764,7 @@
     if (ev.data.type === 'DOCMATICA_REQUEST_SNAPSHOT') publishSnapshot();
   });
 
-  // Also observe DOM canvas swaps/mounts in the editor so newly mounted offscreen canvases publish immediately!
+  // Also observe DOM canvas swaps/mounts/class updates so newly mounted offscreen canvases publish immediately!
   function bindCanvasDomObserver() {
     if (typeof MutationObserver === 'undefined' || typeof document.querySelector !== 'function') return;
     const root = document.querySelector('.kix-appview-editor') || document.body;
@@ -768,6 +772,10 @@
     root.__dmDomObserved = true;
     new MutationObserver((muts) => {
       for (const m of muts) {
+        if (m.type === 'attributes' && m.target && m.target.tagName === 'CANVAS') {
+          schedulePublish(50);
+          return;
+        }
         if (m.addedNodes && m.addedNodes.length > 0) {
           for (const n of m.addedNodes) {
             if (n.nodeType === 1 && (n.tagName === 'CANVAS' || (n.querySelector && n.querySelector('canvas.kix-canvas-tile-content')))) {
@@ -777,7 +785,7 @@
           }
         }
       }
-    }).observe(root, { childList: true, subtree: true });
+    }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   }
 
   if (document.readyState === 'loading') {

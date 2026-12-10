@@ -1675,9 +1675,20 @@
     renderCurrentMode();
 
     const req = () => window.postMessage({ __docmatica: true, type: 'DOCMATICA_REQUEST_SNAPSHOT' }, '*');
+    const hasLiveLines = () => state.pages.some(p => p.lines && p.lines.length > 0);
     req();
     setTimeout(req, 350);
     setTimeout(req, 1000);
-    setTimeout(req, 2200);
+    // Keep polling until the first non-empty canvas snapshot arrives (covers slow/large Google Docs loads > 2s!)
+    const bootPoll = setInterval(() => {
+      if (hasLiveLines()) {
+        clearInterval(bootPoll);
+        return;
+      }
+      req();
+    }, 650);
+    setTimeout(() => clearInterval(bootPoll), 30000);
+    window.addEventListener('focus', () => { if (!hasLiveLines()) req(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !hasLiveLines()) req(); });
   })();
 })();
