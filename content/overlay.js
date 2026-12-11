@@ -2733,6 +2733,17 @@
   function handleMouseHover() {
     $hoverRoot.innerHTML = '';
     if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown || hasActiveTextSelection()) return;
+    // Cursor placement ALWAYS takes priority over mouse hover — never fight the active cursor expansion!
+    if (state.activeLayout && (state.activeLayout.source === 'cursor' || state.activeLayout.source === 'cursor-replace')) {
+      if (state.activeHoverKey) {
+        state.activeHoverKey = null;
+        state.activeHoverKind = null;
+        state.hoverAnchorBox = null;
+      }
+      if (state.hoverEnterTimer) { clearTimeout(state.hoverEnterTimer); state.hoverEnterTimer = null; }
+      if (state.hoverLeaveTimer) { clearTimeout(state.hoverLeaveTimer); state.hoverLeaveTimer = null; }
+      return;
+    }
     if (!state.hoverTargets.length && !state.activeLayout) return;
 
     const anchor = ensureScrollAnchor();
@@ -2740,7 +2751,42 @@
     const mx = state.lastMouse.x - hostRect.left;
     const my = state.lastMouse.y - hostRect.top;
 
-    // Nearest-center forgiving hit detection so overlapping/adjacent pips never flicker!
+    // Anti-jitter lock: if a hover expansion is already open and the mouse is STILL inside its
+    // original anchor box OR over its expanded preview text, keep it locked!
+    // (Prevents reflow-shifted neighboring hitboxes from stealing hover and causing open/close loops.)
+    if (state.activeHoverKey) {
+      let stillOnActive = false;
+      if (state.hoverAnchorBox) {
+        const b = state.hoverAnchorBox;
+        if (mx >= b.left - 12 && mx <= b.right + 12 && my >= b.top - 12 && my <= b.bottom + 12) {
+          stillOnActive = true;
+        }
+      }
+      if (!stillOnActive && state.activeLayout && state.activeLayout.source === 'hover' && state.activeLayout.expandedSegs?.length) {
+        const lay = state.activeLayout;
+        const px = state.lastMouse.x - lay.pageRect.left;
+        const py = state.lastMouse.y - lay.pageRect.top;
+        stillOnActive = lay.expandedSegs.some(seg =>
+          px >= seg.x - 14 &&
+          px <= seg.x + seg.w + 12 &&
+          py >= seg.baseY - lay.ascent - 10 &&
+          py <= seg.baseY + lay.descent + 10
+        );
+      }
+      if (stillOnActive) {
+        if (state.hoverLeaveTimer) {
+          clearTimeout(state.hoverLeaveTimer);
+          state.hoverLeaveTimer = null;
+        }
+        if (state.hoverEnterTimer) {
+          clearTimeout(state.hoverEnterTimer);
+          state.hoverEnterTimer = null;
+        }
+        return;
+      }
+    }
+
+    // Nearest-center forgiving hit detection so adjacent pips never flicker!
     let hit = null;
     let bestScore = Infinity;
     for (const ht of state.hoverTargets) {
@@ -2753,11 +2799,10 @@
         const cx = (left + right) * 0.5;
         const cy = (top + bottom) * 0.5;
         const dist = Math.hypot(mx - cx, my - cy);
-        // Slightly prefer interactive expandable edits over pure deletes when overlapping
         const score = dist + (ht.kind === 'delete' ? 18 : 0) - (ht.key === state.activeHoverKey ? 12 : 0);
         if (score < bestScore) {
           bestScore = score;
-          hit = ht;
+          hit = { ...ht, normLeft: left, normTop: top, normRight: right, normBottom: bottom };
         }
       }
     }
@@ -2767,39 +2812,42 @@
         clearTimeout(state.hoverLeaveTimer);
         state.hoverLeaveTimer = null;
       }
-      if (hit.key !== state.activeHoverKey) {
-        state.activeHoverKey = hit.key;
-        state.activeHoverKind = hit.kind;
-        logEvent('hover_enter', `${hit.key} kind=${hit.kind} mouse=(${Math.round(state.lastMouse.x)},${Math.round(state.lastMouse.y)})`);
+      if (hit.key === state.activeHoverKey) return;
+      // Short 45ms stability debounce so sweeping the mouse across the page never jitters 5 expansions
+      if (state.hoverPendingKey === hit.key && state.hoverEnterTimer) return;
+      if (state.hoverEnterTimer) clearTimeout(state.hoverEnterTimer);
+      state.hoverPendingKey = hit.key;
+      const pendingHit = hit;
+      state.hoverEnterTimer = setTimeout(() => {
+        state.hoverEnterTimer = null;
+        state.hoverPendingKey = null;
+        if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
+        if (state.activeLayout && (state.activeLayout.source === 'cursor' || state.activeLayout.source === 'cursor-replace')) return;
+        state.activeHoverKey = pendingHit.key;
+        state.activeHoverKind = pendingHit.kind;
+        state.hoverAnchorBox = {
+          left: pendingHit.normLeft,
+          top: pendingHit.normTop,
+          right: pendingHit.normRight,
+          bottom: pendingHit.normBottom
+        };
+        logEvent('hover_enter', `${pendingHit.key} kind=${pendingHit.kind} mouse=(${Math.round(state.lastMouse.x)},${Math.round(state.lastMouse.y)})`);
         renderLiveEdit();
-      }
+      }, 45);
       return;
     }
 
-    // Keep hover open comfortably if mouse glides onto the expanded preview text or bridge between anchor & text
-    if (state.activeHoverKey && state.activeLayout && state.activeLayout.source === 'hover' && state.activeLayout.expandedSegs?.length) {
-      const lay = state.activeLayout;
-      const px = state.lastMouse.x - lay.pageRect.left;
-      const py = state.lastMouse.y - lay.pageRect.top;
-      const onExpandedText = lay.expandedSegs.some(seg =>
-        px >= seg.x - 14 &&
-        px <= seg.x + seg.w + 10 &&
-        py >= seg.baseY - lay.ascent - 8 &&
-        py <= seg.baseY + lay.descent + 8
-      );
-      if (onExpandedText) {
-        if (state.hoverLeaveTimer) {
-          clearTimeout(state.hoverLeaveTimer);
-          state.hoverLeaveTimer = null;
-        }
-        return;
-      }
+    if (state.hoverEnterTimer) {
+      clearTimeout(state.hoverEnterTimer);
+      state.hoverEnterTimer = null;
+      state.hoverPendingKey = null;
     }
 
     if (state.activeHoverKey) {
       if (!state.hoverLeaveTimer) {
         state.hoverLeaveTimer = setTimeout(() => {
           state.hoverLeaveTimer = null;
+          state.hoverAnchorBox = null;
           collapseHoverExpansionSmoothly();
         }, 140);
       }
@@ -2960,20 +3008,72 @@
         ctx.fill();
         ctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
         ctx.fillRect(x, y + it.h * 0.52, it.w, 1.85);
-      } else if (it.kind === 'char-ins') {
-        // Crisp green added letter (e.g. "c" before "realtor's", "-" in "thought-provoking", "," after "imagery")
-        if (!it.expanded) {
-          const bw = Math.max(8, it.w);
-          drawRoundedRectPath(ctx, x, y, bw, it.h, 2.5);
-          ctx.fillStyle = it.hovered ? 'rgba(22, 163, 74, 0.25)' : 'rgba(22, 163, 74, 0.15)';
+      } else if (it.kind === 'char-rep') {
+        // Surgical orange letter replacement (e.g. "w" -> "W" in "was" -> "Was", "s" -> "c" in "fasts" -> "facts")
+        drawRoundedRectPath(ctx, x, y, it.w, it.h, 2);
+        ctx.fillStyle = it.hovered ? 'rgba(234, 88, 12, 0.26)' : 'rgba(234, 88, 12, 0.16)';
+        ctx.fill();
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.90)';
+        ctx.fillRect(x, y + it.h * 0.52, it.w, 1.75);
+        ctx.save();
+        ctx.strokeStyle = it.hovered ? 'rgba(234, 88, 12, 0.95)' : 'rgba(234, 88, 12, 0.68)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([2, 1.5]);
+        ctx.beginPath();
+        ctx.moveTo(x + 0.5, y + it.h - 0.5);
+        ctx.lineTo(x + it.w - 0.5, y + it.h - 0.5);
+        ctx.stroke();
+        ctx.restore();
+        if (!it.expanded && it.repText) {
+          const bFont = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+          const tw = measureTextCached(bFont, it.repText);
+          const pw = Math.max(12, Math.ceil(tw + 6));
+          const ph = 12;
+          const px = x + it.w * 0.5 - pw * 0.5;
+          const py = y - 10;
+          drawRoundedRectPath(ctx, px, py, pw, ph, 2.5);
+          ctx.fillStyle = it.hovered ? '#c2410c' : '#ea580c';
           ctx.fill();
-          ctx.fillStyle = 'rgba(22, 163, 74, 0.72)';
-          ctx.fillRect(x + 1, y + it.h - 1.5, bw - 2, 1.5);
-          ctx.fillStyle = it.hovered ? '#166534' : '#15803d';
-          ctx.font = it.font;
+          ctx.fillStyle = '#ffffff';
+          ctx.font = bFont;
           ctx.textAlign = 'center';
-          ctx.textBaseline = 'alphabetic';
-          ctx.fillText(it.text, x + bw * 0.5, y + it.baseOffset);
+          ctx.textBaseline = 'middle';
+          ctx.fillText(it.repText, px + pw * 0.5, py + ph * 0.5 + 0.5);
+        }
+      } else if (it.kind === 'char-ins') {
+        if (!it.expanded) {
+          if (it.style === 'caret') {
+            // Clean green stem at exact insertion point + compact superscript badge in inter-line whitespace
+            // (zero overlap with adjacent words like "size [d] painting" or "the [c] realtor's")
+            ctx.fillStyle = it.hovered ? '#15803d' : '#16a34a';
+            ctx.fillRect(x - 0.75, y, 1.75, it.h);
+            const bFont = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+            const tw = measureTextCached(bFont, it.text);
+            const pw = Math.max(12, Math.ceil(tw + 6));
+            const ph = 12;
+            const px = x - pw * 0.5;
+            const py = y - 10;
+            drawRoundedRectPath(ctx, px, py, pw, ph, 2.5);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = bFont;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(it.text, px + pw * 0.5, py + ph * 0.5 + 0.5);
+          } else {
+            // Tight inline punctuation / hyphen / end-of-line suffix aligned strictly to document baseline
+            const bw = Math.max(4.5, it.w);
+            drawRoundedRectPath(ctx, x, y, bw, it.h, 2);
+            ctx.fillStyle = it.hovered ? 'rgba(22, 163, 74, 0.24)' : 'rgba(22, 163, 74, 0.14)';
+            ctx.fill();
+            ctx.fillStyle = 'rgba(22, 163, 74, 0.72)';
+            ctx.fillRect(x + 0.5, y + it.h - 1.4, bw - 1, 1.4);
+            ctx.fillStyle = it.hovered ? '#166534' : '#15803d';
+            ctx.font = it.font;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'alphabetic';
+            ctx.fillText(it.text, x + bw * 0.5, (it.baseY !== undefined ? it.baseY + oy : y + it.baseOffset));
+          }
         }
       } else if (it.kind === 'tick') {
         if (!it.expanded) {
@@ -3204,10 +3304,20 @@
       return out.length ? out : sp.insertWords;
     }
 
-    // 2. Resolve active in-canvas reflow expansion (hover takes priority, then cursor!)
+    // 2. Resolve active in-canvas reflow expansion (CURSOR ALWAYS takes priority over mouse hover!)
     let expansionReq = null;
     if (!state.isMouseDown && !hasActiveTextSelection()) {
-      if (state.activeHoverKey) {
+      if (!paceBeat && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
+        expansionReq = ghostPlan.expansionReq;
+        // Clear any stale hover state so cursor expansion never jitters between gray (cursor) and green (hover)
+        if (state.activeHoverKey) {
+          state.activeHoverKey = null;
+          state.activeHoverKind = null;
+          state.hoverAnchorBox = null;
+        }
+      }
+
+      if (!expansionReq && state.activeHoverKey) {
         for (const sp of spans) {
           const key = makeSpanKey(sp);
           if (key !== state.activeHoverKey) continue;
@@ -3355,10 +3465,6 @@
           }
         }
       }
-
-      if (!expansionReq && !paceBeat && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
-        expansionReq = ghostPlan.expansionReq;
-      }
     }
 
     const activeLayout = expansionReq ? computeExpansionLayout(stream, expansionReq) : null;
@@ -3456,6 +3562,7 @@
     const isActiveTypingWord = (idx) => ghostPlan && ghostPlan.activeTypingWordIdx === idx;
     const isSkippedCursorWord = (idx) => ghostPlan && ghostPlan.skipWordIdx === idx;
     const missingGapSlots = new Set(missingGaps.map(g => g.slot));
+    const renderedSlotMarkers = new Set();
 
     // 3. Collect all edit marks into per-page draw lists (NO left-margin % badges, NO red Delete tooltip!)
     for (const sp of spans) {
@@ -3480,6 +3587,7 @@
         const rawTotalW = measureTextCached(font, w.text);
         const charScale = rawTotalW > 0 ? w.w / rawTotalW : 1;
         const charX = (k) => w.x + measureTextCached(font, w.text.slice(0, k)) * charScale;
+        const nextWOnLine = sp.wordStart + 1 < words.length && words[sp.wordStart + 1].fl === w.fl ? words[sp.wordStart + 1] : null;
 
         for (const op of (sp.charOps || [])) {
           if (op.op === 'del') {
@@ -3496,43 +3604,62 @@
               dx,
               dy
             });
-          } else if (op.op === 'ins') {
-            const cxLocal = charX(op.at);
-            const insFz = Math.max(11, Math.round(fz * 0.90));
-            const insFont = `700 ${insFz}px ${font.replace(/^[\d.]+px\s*/, '')}`;
-            const txtW = measureTextCached(insFont, op.text);
-            const bw = Math.max(8, txtW + 3);
-            let ix = cxLocal - bw * 0.5;
-            let iy = localTopY;
-            let ih = uniformH;
-            let baseOff = Math.round(fz * 0.92);
-            if (op.at === 0) {
-              // Leading char (e.g. green "c" before "realtor's") tucked cleanly right before the first letter
-              ix = cxLocal - bw * 0.72;
-            } else if (op.at === w.text.length) {
-              ix = cxLocal + 0.5;
-            } else {
-              // Mid-word char insert (e.g. "r" in "tench"->"trench"): raise slightly so it never overlaps letters
-              const smFz = Math.max(10, Math.round(fz * 0.76));
-              iy = localTopY - Math.round(smFz * 0.65);
-              ih = Math.round(smFz * 1.18);
-              baseOff = Math.round(smFz * 0.95);
-            }
+          } else if (op.op === 'rep') {
+            const x0 = charX(op.start) - 0.5;
+            const x1 = charX(op.end) + 0.5;
             pushPageItem(w.fl.page.uid, rect, {
-              kind: 'char-ins',
-              x: ix,
-              y: iy,
-              w: bw,
-              h: ih,
-              baseOffset: baseOff,
-              text: op.text,
-              font: insFont,
+              kind: 'char-rep',
+              x: x0,
+              y: localTopY,
+              w: Math.max(5, x1 - x0),
+              h: uniformH,
+              repText: op.insText || '',
               hovered: isHovered,
               expanded: isExpanded,
               shiftMode,
               dx,
               dy
             });
+          } else if (op.op === 'ins') {
+            const cxLocal = charX(op.at);
+            const atLineEnd = op.at === w.text.length && !nextWOnLine;
+            if (atLineEnd) {
+              const fam = font.replace(/^[\d.]+px\s*/, '');
+              const insFont = `600 ${Math.max(11, Math.round(fz))}px ${fam}`;
+              const bw = Math.max(5, measureTextCached(insFont, op.text) + 2);
+              pushPageItem(w.fl.page.uid, rect, {
+                kind: 'char-ins',
+                style: 'inline',
+                x: cxLocal + 0.5,
+                y: w.fl.line.baseY - Math.round(fz * 0.78),
+                w: bw,
+                h: Math.round(fz * 1.04),
+                baseY: w.fl.line.baseY,
+                text: op.text,
+                font: insFont,
+                hovered: isHovered,
+                expanded: isExpanded,
+                shiftMode,
+                dx,
+                dy
+              });
+            } else {
+              // Caret stem + compact superscript green badge in inter-line whitespace (zero letter overlap!)
+              pushPageItem(w.fl.page.uid, rect, {
+                kind: 'char-ins',
+                style: 'caret',
+                x: op.at === 0 ? cxLocal - 0.5 : (op.at === w.text.length ? cxLocal + 0.5 : cxLocal),
+                y: localTopY,
+                w: 2,
+                h: uniformH,
+                text: op.text,
+                hovered: isHovered,
+                expanded: isExpanded,
+                shiftMode,
+                dx,
+                dy
+              });
+            }
           }
         }
 
@@ -3541,7 +3668,7 @@
         state.hoverTargets.push({
           key: spanKey,
           left: screenLeft + dx,
-          top: screenTop + dy - 8,
+          top: screenTop + dy - 12,
           right: screenLeft + dx + w.w + 10,
           bottom: screenTop + dy + uniformH + 4,
           kind: 'chardiff',
@@ -3681,34 +3808,78 @@
         let anchorWord = null;
         let anchorFl = null;
         let inlineCharText = '';
+        let inlineStyle = 'inline'; // 'inline' (tight in gap/baseline) | 'caret' (stem + badge above)
+        let inlineBoxW = 0;
+        let inlineBaseY = 0;
 
         if (sp.type === 'join' && words[sp.wordStart] && words[sp.wordEnd]) {
           const lw = words[sp.wordStart];
           const rw = words[sp.wordEnd];
           anchorWord = lw;
           anchorFl = lw.fl;
+          const fz = lw.fontSize || lw.fl.line.fontSize || 15;
           const sameLine = lw.fl === rw.fl;
-          localCx = sameLine ? (lw.x + lw.w + rw.x) / 2 - 4 : lw.x + lw.w + 0.5;
-          localCTop = lw.fl.line.baseY - Math.round((lw.fontSize || 15) * 0.92);
-          cH = Math.max(15, Math.round((lw.fontSize || 15) * 1.18));
+          const gap = sameLine ? Math.max(3, rw.x - (lw.x + lw.w)) : 6;
+          inlineBoxW = Math.max(4, Math.min(gap, 6));
+          localCx = sameLine ? (lw.x + lw.w + rw.x) / 2 - inlineBoxW * 0.5 : lw.x + lw.w + 0.5;
+          inlineBaseY = lw.fl.line.baseY;
+          localCTop = inlineBaseY - Math.round(fz * 0.78);
+          cH = Math.round(fz * 1.04);
           inlineCharText = '-';
+          inlineStyle = 'inline';
         } else if (sp.type === 'suffix' && words[sp.wordStart]) {
           anchorWord = words[sp.wordStart];
           anchorFl = anchorWord.fl;
           const fz = anchorWord.fontSize || anchorFl.line.fontSize || 15;
-          localCx = anchorWord.x + anchorWord.w + 0.5;
-          localCTop = anchorFl.line.baseY - Math.round(fz * 0.92);
+          const nextW = sp.wordStart + 1 < words.length && words[sp.wordStart + 1].fl === anchorFl ? words[sp.wordStart + 1] : null;
+          const availGap = nextW ? Math.max(0, nextW.x - (anchorWord.x + anchorWord.w)) : 999;
+          inlineBaseY = anchorWord.baseY || anchorFl.line.baseY;
+          localCTop = inlineBaseY - Math.round(fz * 0.92);
           cH = Math.max(15, Math.round(fz * 1.18));
-          // Show crisp inline green suffix when it's short and fits cleanly without overlapping next word!
-          if (sp.insertWords.length === 1 && sp.insertWords[0].length <= 4) {
-            const nextW = sp.wordStart + 1 < words.length && words[sp.wordStart + 1].fl === anchorFl ? words[sp.wordStart + 1] : null;
-            const availGap = nextW ? (nextW.x - (anchorWord.x + anchorWord.w)) : 999;
-            const sfxW = measureTextCached(anchorWord.font || anchorFl.line.font || `${fz}px Arial`, sp.insertWords[0]);
-            if (sp.insertWords[0].length <= 2 || sfxW <= availGap + 2) {
-              inlineCharText = sp.insertWords[0];
+
+          const firstSfx = sp.insertWords[0] || '';
+          const isPurePunct = sp.insertWords.length === 1 && /^[,.;:!?)\]"'\u201D\u2019]+$/.test(firstSfx);
+          if (isPurePunct) {
+            const fam = anchorWord.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'Arial';
+            const pFont = `600 ${Math.max(11, Math.round(fz))}px ${fam}`;
+            const txtW = measureTextCached(pFont, firstSfx);
+            inlineBoxW = nextW ? Math.max(4.5, Math.min(Math.max(4.5, availGap - 0.5), txtW + 1.5)) : Math.max(5, txtW + 2);
+            // Snug right against anchorWord's trailing edge, strictly before nextW
+            localCx = anchorWord.x + anchorWord.w - 0.5;
+            if (nextW && localCx + inlineBoxW > nextW.x - 0.5) {
+              localCx = Math.max(anchorWord.x + anchorWord.w - 1.2, nextW.x - inlineBoxW - 0.5);
             }
+            localCTop = inlineBaseY - Math.round(fz * 0.78);
+            cH = Math.round(fz * 1.04);
+            inlineCharText = firstSfx;
+            inlineStyle = 'inline';
+          } else if (sp.insertWords.length === 1 && firstSfx.length <= 4) {
+            if (!nextW) {
+              const fam = anchorWord.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'Arial';
+              const sFont = `600 ${Math.max(11, Math.round(fz))}px ${fam}`;
+              inlineBoxW = Math.max(6, measureTextCached(sFont, firstSfx) + 2.5);
+              localCx = anchorWord.x + anchorWord.w + 0.5;
+              localCTop = inlineBaseY - Math.round(fz * 0.78);
+              cH = Math.round(fz * 1.04);
+              inlineCharText = firstSfx;
+              inlineStyle = 'inline';
+            } else {
+              // Between two words (~4px gap): thin green stem + compact badge above gap (never overlaps next word!)
+              localCx = anchorWord.x + anchorWord.w + Math.min(1.5, availGap * 0.35);
+              inlineCharText = firstSfx;
+              inlineStyle = 'caret';
+            }
+          } else if (sp.insertWords.length > 1 && firstSfx.length <= 3) {
+            localCx = anchorWord.x + anchorWord.w + Math.min(1.5, availGap * 0.35);
+            inlineCharText = `${firstSfx}+`;
+            inlineStyle = 'caret';
+          } else {
+            localCx = anchorWord.x + anchorWord.w + 1.0;
           }
+          renderedSlotMarkers.add(slot);
         } else {
+          // Avoid stacking a '+' tick on top of a suffix badge at the exact same slot
+          if (renderedSlotMarkers.has(slot)) continue;
           const firstInsPara = sp.insertTokens?.[0]?.paraIdx;
           const prevPara = slot > 0 && wordTargetIdx[slot - 1] >= 0 ? targetTokens[wordTargetIdx[slot - 1]].paraIdx : -1;
           const nextPara = slot < words.length && wordTargetIdx[slot] >= 0 ? targetTokens[wordTargetIdx[slot]].paraIdx : -1;
@@ -3740,6 +3911,7 @@
             localCTop = anchorWord.y - 1;
             cH = anchorWord.h + 2;
           } else continue;
+          renderedSlotMarkers.add(slot);
         }
 
         const screenCx = anchorFl.rect.left + localCx;
@@ -3759,17 +3931,18 @@
         const shiftMode = (Math.abs(tickDx) > 0.5 || Math.abs(tickDy) > 0.5) ? 'shift' : 'none';
 
         if (inlineCharText) {
-          const fz = Math.max(12, Math.round(anchorWord?.fontSize || anchorFl?.line?.fontSize || 15));
+          const fz = Math.max(11, Math.round(anchorWord?.fontSize || anchorFl?.line?.fontSize || 15));
           const fam = anchorWord?.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'Arial';
-          const cFont = `700 ${fz}px ${fam}`;
-          const bw = Math.max(8, measureTextCached(cFont, inlineCharText) + 4);
+          const cFont = `600 ${fz}px ${fam}`;
+          const bw = inlineStyle === 'caret' ? 14 : (inlineBoxW || Math.max(5, measureTextCached(cFont, inlineCharText) + 2));
           pushPageItem(anchorFl.page.uid, anchorFl.rect, {
             kind: 'char-ins',
+            style: inlineStyle,
             x: localCx,
             y: localCTop,
             w: bw,
-            h: Math.max(14, cH),
-            baseOffset: Math.round(fz * 0.92),
+            h: Math.max(13, cH),
+            baseY: inlineBaseY || anchorFl.line.baseY,
             text: inlineCharText,
             font: cFont,
             hovered: isHovered,
@@ -3783,9 +3956,9 @@
           const sy = toY(screenCTop);
           state.hoverTargets.push({
             key: spanKey,
-            left: sx + tickDx - 8,
-            top: sy + tickDy - 8,
-            right: sx + tickDx + bw + 8,
+            left: sx + tickDx - (inlineStyle === 'caret' ? 12 : 8),
+            top: sy + tickDy - (inlineStyle === 'caret' ? 14 : 8),
+            right: sx + tickDx + (inlineStyle === 'caret' ? 12 : bw + 8),
             bottom: sy + tickDy + cH + 6,
             kind: sp.type,
             anchored: isAnchored
@@ -5062,6 +5235,14 @@
     if (state.isHidden) return;
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       state.lastKeystrokeTs = Date.now();
+      // Immediately yield hover to cursor on any typing/navigation key so resting mouse never causes jitter
+      if (state.activeHoverKey || state.hoverEnterTimer || state.hoverLeaveTimer) {
+        state.activeHoverKey = null;
+        state.activeHoverKind = null;
+        state.hoverAnchorBox = null;
+        if (state.hoverEnterTimer) { clearTimeout(state.hoverEnterTimer); state.hoverEnterTimer = null; }
+        if (state.hoverLeaveTimer) { clearTimeout(state.hoverLeaveTimer); state.hoverLeaveTimer = null; }
+      }
       recordTypingKeystroke(e);
       if (state.logs.enabled && (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter' || e.key === ' ' || e.key.startsWith('Arrow'))) {
         logEvent('key', e.key === ' ' ? 'Space' : e.key);

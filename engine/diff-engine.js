@@ -152,6 +152,30 @@
     const b = normStrict(targetRaw);
     if (!a || !b || a === b) return null;
     if (a.length > 36 || b.length > 36) return null;
+
+    // Fast path: pure capitalization change of ANY length (e.g. "was" -> "Was", "in" -> "In", "art" -> "Art")
+    if (a.length === b.length && a.toLowerCase() === b.toLowerCase()) {
+      const capOps = [];
+      let k = 0;
+      while (k < a.length) {
+        if (a[k] === b[k]) { k++; continue; }
+        let end = k + 1;
+        while (end < a.length && a[end] !== b[end]) end++;
+        capOps.push({
+          op: 'rep',
+          start: k,
+          end,
+          delText: a.slice(k, end),
+          insText: b.slice(k, end)
+        });
+        k = end;
+      }
+      if (capOps.length >= 1 && capOps.length <= 3) {
+        return { charOps: capOps, targetWord: targetRaw };
+      }
+      return null;
+    }
+
     // Pure prefix addition is already handled by classifySuffixEdit
     if (b.startsWith(a) && (a.length >= 3 || /^[,.;:!?)\]"'\u201D\u2019]+$/.test(b.slice(a.length)))) {
       return null;
@@ -192,40 +216,69 @@
     if (lcs / maxLen < 0.55) return null;
 
     // Traceback into coalesced character ops
-    const ops = [];
+    const rawOps = [];
     let i = 0, j = 0;
     while (i < la || j < lb) {
       if (i < la && j < lb && a.charCodeAt(i) === b.charCodeAt(j)) {
         i++; j++;
       } else if (i < la && (j >= lb || dp[(i + 1) * cols + j] >= dp[i * cols + j + 1])) {
-        const last = ops[ops.length - 1];
+        const last = rawOps[rawOps.length - 1];
         if (last && last.op === 'del' && last.end === i) {
           last.end = i + 1;
           last.text += a[i];
         } else {
-          ops.push({ op: 'del', start: i, end: i + 1, text: a[i] });
+          rawOps.push({ op: 'del', start: i, end: i + 1, text: a[i] });
         }
         i++;
       } else {
-        const last = ops[ops.length - 1];
+        const last = rawOps[rawOps.length - 1];
         if (last && last.op === 'ins' && last.at === i) {
           last.text += b[j];
         } else {
-          ops.push({ op: 'ins', at: i, text: b[j] });
+          rawOps.push({ op: 'ins', at: i, text: b[j] });
         }
         j++;
       }
     }
 
+    // Coalesce adjacent equal-length del+ins at the same index into a single orange char 'rep'
+    // (e.g. "fasts" -> "facts" => rep 's'->'c' at 2..3; keeps "realtor's" -> "creator's" as ins 'c' + del 'l')
+    const ops = [];
+    for (let k = 0; k < rawOps.length; k++) {
+      const cur = rawOps[k];
+      const nxt = rawOps[k + 1];
+      if (
+        cur && nxt &&
+        cur.op === 'del' && nxt.op === 'ins' &&
+        nxt.at === cur.end &&
+        cur.text.length === nxt.text.length &&
+        cur.text.length <= 2
+      ) {
+        ops.push({ op: 'rep', start: cur.start, end: cur.end, delText: cur.text, insText: nxt.text });
+        k++;
+      } else if (
+        cur && nxt &&
+        cur.op === 'ins' && nxt.op === 'del' &&
+        cur.at === nxt.start &&
+        cur.text.length === nxt.text.length &&
+        cur.text.length <= 2
+      ) {
+        ops.push({ op: 'rep', start: nxt.start, end: nxt.end, delText: nxt.text, insText: cur.text });
+        k++;
+      } else {
+        ops.push(cur);
+      }
+    }
+
     if (!ops.length || ops.length > 3) return null;
-    // Allow at most 2 distinct edit locations (adjacent del+ins at same index counts as 1 location)
+    // Allow at most 2 distinct edit locations
     let locations = 0;
     for (let k = 0; k < ops.length; k++) {
       if (k === 0) { locations++; continue; }
       const prev = ops[k - 1];
       const cur = ops[k];
-      const prevPos = prev.op === 'del' ? prev.end : prev.at;
-      const curPos = cur.op === 'del' ? cur.start : cur.at;
+      const prevPos = prev.op === 'ins' ? prev.at : prev.end;
+      const curPos = cur.op === 'ins' ? cur.at : cur.start;
       if (curPos !== prevPos) locations++;
     }
     if (locations > 2) return null;
@@ -1551,10 +1604,16 @@
 
     let prevC = 0;
     let prevT = 0;
-    for (const an of anchors) {
+    for (let ai = 0; ai < anchors.length; ai++) {
+      const an = anchors[ai];
       emitGap(prevC, an.cStart - 1, prevT, an.tIdx - 1);
       const tTok = insToks[an.tIdx];
       const tRaw = typeof tTok === 'string' ? tTok : tTok.raw;
+      const nextAn = anchors[ai + 1];
+      const nextCStart = nextAn ? nextAn.cStart : cLen;
+      const nextTIdx = nextAn ? nextAn.tIdx : tLen;
+      let consumedNextInsert = false;
+
       if (an.kind === 'join') {
         for (let k = an.cStart; k < an.cEnd; k++) {
           out.push({
@@ -1570,27 +1629,39 @@
           });
         }
         if (an.trailingSuffix) {
+          // If pure inserted words immediately follow this trailingSuffix at the exact same slot,
+          // fold them into the suffix span so '+' and 'd' never collide on top of each other!
+          const extraToks = (an.cEnd + 1 === nextCStart && an.tIdx + 1 < nextTIdx)
+            ? insToks.slice(an.tIdx + 1, nextTIdx)
+            : [];
+          if (extraToks.length > 0) consumedNextInsert = true;
+          const extraWords = extraToks.map(t => typeof t === 'string' ? t : t.raw);
           out.push({
             type: 'suffix',
             wordStart: startIdx + an.cEnd,
             wordEnd: startIdx + an.cEnd,
             deleteText: '',
-            insertTokens: [tTok],
-            insertWords: [an.trailingSuffix],
-            fullTargetWords: [tRaw],
+            insertTokens: [tTok, ...extraToks],
+            insertWords: [an.trailingSuffix, ...extraWords],
+            fullTargetWords: [tRaw, ...extraWords],
             noLeadingSpace: true,
             slot: startIdx + an.cEnd + 1
           });
         }
       } else if (an.kind === 'suffix') {
+        const extraToks = (an.cStart + 1 === nextCStart && an.tIdx + 1 < nextTIdx)
+          ? insToks.slice(an.tIdx + 1, nextTIdx)
+          : [];
+        if (extraToks.length > 0) consumedNextInsert = true;
+        const extraWords = extraToks.map(t => typeof t === 'string' ? t : t.raw);
         out.push({
           type: 'suffix',
           wordStart: startIdx + an.cStart,
           wordEnd: startIdx + an.cStart,
           deleteText: '',
-          insertTokens: [tTok],
-          insertWords: [an.suffixText],
-          fullTargetWords: [tRaw],
+          insertTokens: [tTok, ...extraToks],
+          insertWords: [an.suffixText, ...extraWords],
+          fullTargetWords: [tRaw, ...extraWords],
           noLeadingSpace: true,
           slot: startIdx + an.cStart + 1
         });
@@ -1609,7 +1680,7 @@
         });
       }
       prevC = an.cEnd + 1;
-      prevT = an.tIdx + 1;
+      prevT = consumedNextInsert ? nextTIdx : (an.tIdx + 1);
     }
     emitGap(prevC, cLen - 1, prevT, tLen - 1);
     return out;
