@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.1';
+  const VERSION = '3.6.2';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -1039,11 +1039,6 @@
     <div id="dm-fx-layer"></div>
     <div id="dm-hover-root"></div>
     <div id="dm-bar" class="dm-hidden">
-      <div class="dm-seg" id="dm-view-seg">
-        <button data-v="live" class="on" title="Compact live schematic overlay on canvas (Alt+V)">Compact</button>
-        <button data-v="updated" title="Expanded view — all schematic edits fully expanded inline, zero jumping (Alt+V)">Expanded</button>
-      </div>
-      <div class="dm-div"></div>
       <div class="dm-meter">
         <div class="dm-meter-track"><div class="dm-meter-fill" id="dm-fill" style="width:0%"></div></div>
         <span class="dm-pct" id="dm-pct">0%</span>
@@ -5761,17 +5756,9 @@
     }
   }
 
-  function setViewMode(mode) {
-    const valid = mode === 'updated' ? 'updated' : 'live';
-    state.viewMode = valid;
-    state.lastActiveViewMode = valid;
-    if (valid === 'updated') {
-      state.activeHoverKey = null;
-      state.activeHoverKind = null;
-      state.hoverAnchorBox = null;
-    }
-    shadow.querySelectorAll('#dm-view-seg button').forEach(b => b.classList.toggle('on', b.dataset.v === valid));
-    logEvent('toolbar', `view=${valid}`);
+  function setViewMode() {
+    state.viewMode = 'live';
+    state.lastActiveViewMode = 'live';
     if (!state.isHidden) requestCanvasSnapshot();
     renderCurrentMode();
   }
@@ -6207,10 +6194,13 @@
     });
   }
 
-  shadow.getElementById('dm-view-seg').addEventListener('click', (e) => {
-    const btn = e.target.closest('button');
-    if (btn) setViewMode(btn.dataset.v);
-  });
+  const $viewSeg = shadow.getElementById('dm-view-seg');
+  if ($viewSeg) {
+    $viewSeg.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (btn) setViewMode(btn.dataset.v);
+    });
+  }
 
   function setSemanticLenient(enabled, persist = true) {
     const next = Boolean(enabled);
@@ -6304,12 +6294,7 @@
     }
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     const k = e.key.toLowerCase();
-    if (k === 'v' || k === 'h') {
-      const next = state.viewMode === 'live' ? 'updated' : 'live';
-      setViewMode(next);
-      showToast(next === 'live' ? 'Compact mode' : 'Expanded mode');
-      e.preventDefault();
-    } else if (k === 'p') {
+    if (k === 'p') {
       setPaceEnabled(!state.pace.enabled);
       showToast(state.pace.enabled ? 'Reflective pacing on (Revision)' : 'Reflective pacing off');
       e.preventDefault();

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.6.1';
+  const HOOK_VERSION = '3.6.2';
   if (window.__DOCMATICA_HOOK_V34__) return;
   window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
@@ -698,7 +698,29 @@
         if (c && !isDocmaticaInternalCanvas(c)) {
           const isSelCanvas = Boolean(c.classList && c.classList.contains('kix-canvas-tile-selection'));
           const isContentCanvas = Boolean(c.classList && c.classList.contains('kix-canvas-tile-content'));
-          if ((isSelCanvas && !isWhiteColor(this.fillStyle)) || (isContentCanvas && isBlueSelectionColor(this.fillStyle))) {
+          const gco = this.globalCompositeOperation || 'source-over';
+          const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
+          if (gco === 'source-over' && alpha >= 0.85 && isWhiteColor(this.fillStyle)) {
+            const st = getCtxState(this);
+            let pb = null;
+            if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
+              const rawPb = path2DBoundsMap.get(arg0);
+              if (rawPb) {
+                const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+                pb = expandRectBounds(null, m, rawPb.left, rawPb.top, rawPb.right - rawPb.left, rawPb.bottom - rawPb.top);
+              }
+            } else if (st.pathBounds && !st.pathHasUntracked) {
+              pb = st.pathBounds;
+            }
+            if (pb) {
+              const id = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+              const selCleared = clearSelectionBand(c, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top, id, st);
+              if (canvasWordsMap.has(c)) {
+                const removed = clearBand(c, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top, id, st);
+                if ((removed || selCleared) && isContentCanvas) schedulePublish(55);
+              }
+            }
+          } else if ((isSelCanvas && !isWhiteColor(this.fillStyle)) || (isContentCanvas && isBlueSelectionColor(this.fillStyle))) {
             const st = getCtxState(this);
             let pb = null;
             if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
@@ -720,6 +742,56 @@
         }
       } catch (_) {}
       return origFill.apply(this, arguments);
+    });
+
+    // Track self-blits (ctx.drawImage(sameCanvas, sx, sy, sw, sh, dx, dy, dw, dh)) that Google Docs uses
+    // when inserting/deleting newlines to shift lower lines down/up without re-calling fillText!
+    safePatch(proto, 'drawImage', (origDrawImage) => function (img) {
+      try {
+        const c = this.canvas;
+        if (c && img === c && !isDocmaticaInternalCanvas(c) && arguments.length >= 9 && canvasWordsMap.has(c)) {
+          const sx = arguments[1], sy = arguments[2], sw = arguments[3], sh = arguments[4];
+          const dx = arguments[5], dy = arguments[6], dw = arguments[7], dh = arguments[8];
+          const shiftX = dx - sx;
+          const shiftY = dy - sy;
+          if (Math.abs(shiftY) >= 2 && sw > 20 && sh > 6 && Math.abs(dw - sw) < 4 && Math.abs(dh - sh) < 4) {
+            const runs = ensureFreshCanvas(c);
+            const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+            const srcRect = expandRectBounds(null, m, sx, sy, sw, sh);
+            const dstRect = expandRectBounds(null, m, dx, dy, dw, dh);
+            const rawShiftX = dstRect.left - srcRect.left;
+            const rawShiftY = dstRect.top - srcRect.top;
+            let changed = false;
+            const nextRuns = [];
+            for (let i = 0; i < runs.length; i++) {
+              const r = runs[i];
+              const cx = r.rawX + r.rawW * 0.5;
+              const cy = r.rawY + r.rawH * 0.5;
+              const inSrc = cx >= srcRect.left - 2 && cx <= srcRect.right + 2 && cy >= srcRect.top - 2 && cy <= srcRect.bottom + 2;
+              const inDst = cx >= dstRect.left - 2 && cx <= dstRect.right + 2 && cy >= dstRect.top - 2 && cy <= dstRect.bottom + 2;
+              if (inSrc) {
+                nextRuns.push({
+                  ...r,
+                  rawX: r.rawX + rawShiftX,
+                  rawY: r.rawY + rawShiftY,
+                  rawBaseY: r.rawBaseY + rawShiftY
+                });
+                changed = true;
+              } else if (!inDst) {
+                nextRuns.push(r);
+              } else {
+                changed = true;
+              }
+            }
+            if (changed) {
+              canvasWordsMap.set(c, nextRuns);
+              bumpCanvasVersion(c);
+              schedulePublish(24);
+            }
+          }
+        }
+      } catch (_) {}
+      return origDrawImage.apply(this, arguments);
     });
 
     const okFill = safePatch(proto, 'fillText', (origFillText) => function (text, x, y, maxWidth) {
