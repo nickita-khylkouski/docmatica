@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.5.1';
+  const VERSION = '3.5.2';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -3102,6 +3102,60 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
+    // Track per-line right edge of expanded pills so adjacent edits on the same line NEVER collide!
+    const linePillRightByRow = new Map();
+    const drawExpandedPill = (anchorX, baseYTop, label, isOrange) => {
+      if (!label) return;
+      const pFont = '600 10.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+      const maxPageRight = w - 12;
+      const rowKey = Math.round(baseYTop / 14);
+      const prevRight = linePillRightByRow.get(rowKey) ?? 8;
+      let px = Math.max(prevRight + 4, anchorX - 6);
+      const availW = Math.max(44, maxPageRight - px);
+      let txt = label;
+      let tw = measureTextCached(pFont, txt);
+      if (tw + 10 > availW) {
+        // Fit cleanly to the page right margin without overflowing off-page
+        let lo = 1, hi = txt.length;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (measureTextCached(pFont, txt.slice(0, mid) + '…') + 10 <= availW) lo = mid;
+          else hi = mid - 1;
+        }
+        txt = txt.slice(0, Math.max(1, lo)) + '…';
+        tw = measureTextCached(pFont, txt);
+      }
+      const pw = Math.ceil(tw + 10);
+      const ph = 14;
+      const py = Math.max(2, baseYTop - 13);
+      if (px + pw > maxPageRight) px = Math.max(prevRight + 3, maxPageRight - pw);
+      linePillRightByRow.set(rowKey, px + pw);
+
+      // Subtle connector tick from pill bottom to exact anchor point when nudged right
+      if (Math.abs(px + 6 - anchorX) > 4) {
+        ctx.save();
+        ctx.strokeStyle = isOrange ? 'rgba(234, 88, 12, 0.55)' : 'rgba(22, 163, 74, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(anchorX, baseYTop);
+        ctx.lineTo(Math.min(px + pw - 4, Math.max(px + 4, anchorX)), py + ph);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      drawRoundedRectPath(ctx, px, py, pw, ph, 3);
+      ctx.fillStyle = isOrange ? '#fff7ed' : '#f0fdf4';
+      ctx.fill();
+      ctx.strokeStyle = isOrange ? 'rgba(234, 88, 12, 0.72)' : 'rgba(22, 163, 74, 0.72)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = isOrange ? '#c2410c' : '#15803d';
+      ctx.font = pFont;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, px + 5, py + ph * 0.5 + 0.5);
+    };
+
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       let ox = 0;
@@ -3146,18 +3200,22 @@
           ctx.stroke();
           ctx.restore();
 
-          // Orange › pip at top-right (hidden when expanded)
+          // Orange › pip at top-right (in Expanded mode, render full orange replacement pill above!)
           if (it.showPip && !it.expanded) {
-            const px = x + it.w - 7;
-            const py = y - 9;
-            drawRoundedRectPath(ctx, px, py, 12, 12, 2.5);
-            ctx.fillStyle = it.hovered ? '#c2410c' : '#ea580c';
-            ctx.fill();
-            ctx.fillStyle = '#ffffff';
-            ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('›', px + 6, py + 5.5);
+            if (it.expandedLabel) {
+              drawExpandedPill(x + 2, y, it.expandedLabel, true);
+            } else {
+              const px = x + it.w - 7;
+              const py = y - 9;
+              drawRoundedRectPath(ctx, px, py, 12, 12, 2.5);
+              ctx.fillStyle = it.hovered ? '#c2410c' : '#ea580c';
+              ctx.fill();
+              ctx.fillStyle = '#ffffff';
+              ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText('›', px + 6, py + 5.5);
+            }
           }
         }
       } else if (it.kind === 'char-del') {
@@ -3238,17 +3296,21 @@
         if (!it.expanded) {
           ctx.fillStyle = it.hovered ? '#15803d' : '#16a34a';
           ctx.fillRect(x, y, 1.75, it.h);
-          const bx = x - 5.25;
-          const by = y - 10;
-          const sz = it.hovered ? 13 : 12;
-          const off = it.hovered ? -0.5 : 0;
-          drawRoundedRectPath(ctx, bx + off, by + off, sz, sz, 2.5);
-          ctx.fill();
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('+', bx + 6, by + 6);
+          if (it.expandedLabel) {
+            drawExpandedPill(x, y, it.expandedLabel, false);
+          } else {
+            const bx = x - 5.25;
+            const by = y - 10;
+            const sz = it.hovered ? 13 : 12;
+            const off = it.hovered ? -0.5 : 0;
+            drawRoundedRectPath(ctx, bx + off, by + off, sz, sz, 2.5);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('+', bx + 6, by + 6);
+          }
         }
       }
       ctx.restore();
@@ -3283,7 +3345,9 @@
     const renderT0 = performance.now();
     state.hoverTargets = [];
     state.animBindings = [];
-    if (state.isHidden || state.viewMode !== 'live' || !state.targetText) {
+    const isLiveCanvasMode = state.viewMode === 'live' || state.viewMode === 'updated';
+    const isExpandedMode = state.viewMode === 'updated';
+    if (state.isHidden || !isLiveCanvasMode || !state.targetText) {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
       return;
@@ -3465,9 +3529,10 @@
     }
 
     // 2. Resolve active in-canvas reflow expansion (CURSOR ALWAYS takes priority over mouse hover!)
+    //    In Expanded mode: zero hover/replace reflow jumping — every edit is already shown inline above!
     let expansionReq = null;
     if (!state.isMouseDown && !hasActiveTextSelection()) {
-      if (!paceBeat && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
+      if (!paceBeat && ghostPlan && (ghostPlan.mode === 'inline' || (!isExpandedMode && ghostPlan.mode === 'touching-replace'))) {
         expansionReq = ghostPlan.expansionReq;
         // Clear any stale hover state so cursor expansion never jitters between gray (cursor) and green (hover)
         if (state.activeHoverKey) {
@@ -3477,7 +3542,7 @@
         }
       }
 
-      if (!expansionReq && state.activeHoverKey) {
+      if (!isExpandedMode && !expansionReq && state.activeHoverKey) {
         for (const sp of spans) {
           const key = makeSpanKey(sp);
           if (key !== state.activeHoverKey) continue;
@@ -3901,6 +3966,7 @@
             h: uniformH,
             hovered: isHovered,
             showPip: isReplace && isLastGrp,
+            expandedLabel: (isExpandedMode && isReplace && isLastGrp) ? scopeInsertWordsForPreview(sp).join(' ') : '',
             expanded: isExpandedReplace,
             shiftMode,
             dx,
@@ -4131,6 +4197,7 @@
             w: 2,
             h: Math.max(13, cH),
             hovered: isHovered,
+            expandedLabel: isExpandedMode ? scopeInsertWordsForPreview(sp).join(' ') : '',
             expanded: isSpanExpanded,
             shiftMode,
             dx: tickDx,
@@ -4206,6 +4273,7 @@
           w: 2,
           h: cH,
           hovered: isHovered,
+          expandedLabel: isExpandedMode ? (gap.targetPara?.text || '') : '',
           expanded: isGapExpanded,
           shiftMode: gapShiftY > 0.5 ? 'shift' : 'none',
           dx: 0,
@@ -5029,14 +5097,9 @@
       hideUpdatedSheets();
       return;
     }
-    if (state.viewMode === 'live') {
+    if (state.viewMode === 'live' || state.viewMode === 'updated') {
       hideUpdatedSheets();
       renderLiveEdit();
-    } else if (state.viewMode === 'updated') {
-      clearLiveLayers();
-      $hoverRoot.innerHTML = '';
-      if ($rereadPill) $rereadPill.classList.remove('show');
-      renderUpdatedView();
     } else {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
@@ -5049,9 +5112,14 @@
     const valid = mode === 'updated' ? 'updated' : 'live';
     state.viewMode = valid;
     state.lastActiveViewMode = valid;
+    if (valid === 'updated') {
+      state.activeHoverKey = null;
+      state.activeHoverKind = null;
+      state.hoverAnchorBox = null;
+    }
     shadow.querySelectorAll('#dm-view-seg button').forEach(b => b.classList.toggle('on', b.dataset.v === valid));
     logEvent('toolbar', `view=${valid}`);
-    if (!state.isHidden && valid === 'live') requestCanvasSnapshot();
+    if (!state.isHidden) requestCanvasSnapshot();
     renderCurrentMode();
   }
 
@@ -5646,7 +5714,7 @@
   }, true);
   let selChangeTimer = null;
   document.addEventListener('selectionchange', () => {
-    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
+    if (state.isHidden || (state.viewMode !== 'live' && state.viewMode !== 'updated') || state.isMouseDown) return;
     if (selChangeTimer) clearTimeout(selChangeTimer);
     selChangeTimer = setTimeout(() => {
       selChangeTimer = null;
@@ -5684,7 +5752,7 @@
   let caretObserver = null;
   let lastObservedCaretPosKey = '';
   function onCaretMutation() {
-    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
+    if (state.isHidden || (state.viewMode !== 'live' && state.viewMode !== 'updated') || state.isMouseDown) return;
     const el = observedCaretEl || document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') || document.querySelector('.kix-cursor-caret');
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -5732,7 +5800,7 @@
       scheduleRender();
       return;
     }
-    if (state.viewMode === 'live') {
+    if (state.viewMode === 'live' || state.viewMode === 'updated') {
       const sig = getMountedCanvasSignature(anchor);
       if (sig && sig !== lastRenderedLayoutSig) {
         scheduleRender();
