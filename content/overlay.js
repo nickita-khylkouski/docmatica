@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.5.4';
+  const VERSION = '3.6.0';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -2424,7 +2424,7 @@
         ? stream.words[exp.anchorWordIdx]
         : null;
 
-    if (tailItems.length > 0) {
+    if (tailItems.length > 0 && !exp.noTrailingSpace) {
       const firstTailTxt = tailItems[0].text || '';
       if (!/^[,.;:!?)\]]/.test(firstTailTxt)) {
         curX += spaceW;
@@ -3337,8 +3337,11 @@
       }
 
       // Build flat inline reflow token stream per paragraph & lay out wrapped lines
+      // IMPORTANT: Leave clean paragraphs (zero edits and unshifted) 100% native Google Docs canvas!
       const drawCommands = [];
-      let minTopY = Infinity;
+      const maskBands = [];
+      const expandedWordPos = new Map(); // wi -> { x, baseY, w, fz, font, text }
+      const emittedInsertSlots = new Set();
       let maxBottomY = 0;
       let cursorBaseY = 0;
 
@@ -3347,25 +3350,46 @@
         const fz = para.fontSize || 16;
         const domFont = para.domFont;
         const spaceW = Math.max(3.5, measureTextCached(domFont, ' '));
+        const pWords = para.wordIndices;
+
+        // Check if this paragraph actually has any active edits or is pushed down by an earlier edited paragraph
+        let paraHasEdits = false;
+        if (!emittedInsertSlots.has(pWords[0]) && insertsBySlot.has(pWords[0])) {
+          paraHasEdits = true;
+        }
+        for (let k = 0; k < pWords.length && !paraHasEdits; k++) {
+          const wi = pWords[k];
+          if (spanByWordStart.has(wi)) { paraHasEdits = true; break; }
+          if (!emittedInsertSlots.has(wi + 1) && insertsBySlot.has(wi + 1)) { paraHasEdits = true; break; }
+        }
+
+        const pushedDown = pi > 0 && cursorBaseY + Math.max(pitch * 1.15, fz * 1.9) > para.startBaseY + 2;
+        if (!paraHasEdits && !pushedDown) {
+          // Clean, unshifted paragraph: do NOT mask or redraw — leave native Google Docs canvas 100% untouched!
+          cursorBaseY = para.lastFl.line.baseY;
+          continue;
+        }
+
         const paraStartY = pi === 0
           ? para.startBaseY
           : Math.max(para.startBaseY, cursorBaseY + Math.max(pitch * 1.15, fz * 1.9));
-        minTopY = Math.min(minTopY, paraStartY - fz * 1.15, para.firstFl.line.baseY - fz * 1.15);
+        const bandTopY = Math.min(paraStartY, para.firstFl.line.baseY) - fz * 1.15;
 
         // Flatten words + active spans into inline tokens
         const toks = [];
         const pushInsertsAt = (slot) => {
+          if (emittedInsertSlots.has(slot)) return;
           const list = insertsBySlot.get(slot);
           if (!list) return;
+          emittedInsertSlots.add(slot);
           for (const isp of list) {
             const ws = scopeInsWords(isp);
             for (const tw of ws) {
-              toks.push({ kind: 'ins', text: tw, font: domFont, noSpace: false });
+              toks.push({ kind: 'ins', text: tw, font: domFont, noSpace: false, wi: -1 });
             }
           }
         };
 
-        const pWords = para.wordIndices;
         pushInsertsAt(pWords[0]);
         let idxPos = 0;
         while (idxPos < pWords.length) {
@@ -3377,8 +3401,9 @@
             const sp = wSpans[0];
             if (sp.type === 'delete') {
               while (idxPos < pWords.length && pWords[idxPos] <= sp.wordEnd) {
-                const dw = words[pWords[idxPos]];
-                toks.push({ kind: 'del', text: dw.text, font: dw.font || domFont, noSpace: false });
+                const dwIdx = pWords[idxPos];
+                const dw = words[dwIdx];
+                toks.push({ kind: 'del', text: dw.text, font: dw.font || domFont, noSpace: false, wi: dwIdx });
                 idxPos++;
               }
               pushInsertsAt(pWords[idxPos - 1] + 1);
@@ -3386,19 +3411,36 @@
             }
             if (sp.type === 'replace') {
               while (idxPos < pWords.length && pWords[idxPos] <= sp.wordEnd) {
-                const rw = words[pWords[idxPos]];
-                toks.push({ kind: 'rep-old', text: rw.text, font: rw.font || domFont, noSpace: false });
+                const rwIdx = pWords[idxPos];
+                const rw = words[rwIdx];
+                toks.push({ kind: 'rep-old', text: rw.text, font: rw.font || domFont, noSpace: false, wi: rwIdx });
                 idxPos++;
               }
               const repNew = scopeInsWords(sp);
               for (const nw of repNew) {
-                toks.push({ kind: 'rep-new', text: nw, font: domFont, noSpace: false });
+                toks.push({ kind: 'rep-new', text: nw, font: domFont, noSpace: false, wi: -1 });
               }
               pushInsertsAt(pWords[idxPos - 1] + 1);
               continue;
             }
+            if (sp.type === 'space') {
+              const splitPts = sp.splitIndices || [];
+              let prevCut = 0;
+              for (let si = 0; si < splitPts.length; si++) {
+                const cut = splitPts[si];
+                const part = w.text.slice(prevCut, cut);
+                if (part) toks.push({ kind: 'doc', text: part, font: wFont, noSpace: si > 0, wi: si === 0 ? wi : -1 });
+                toks.push({ kind: 'ins', text: '␣', font: wFont, noSpace: true, wi: -1 });
+                prevCut = cut;
+              }
+              const tailPart = w.text.slice(prevCut);
+              if (tailPart) toks.push({ kind: 'doc', text: tailPart, font: wFont, noSpace: true, wi: -1 });
+              idxPos++;
+              pushInsertsAt(wi + 1);
+              continue;
+            }
             if (sp.type === 'chardiff') {
-              toks.push({ kind: 'chardiff', text: w.text, charOps: sp.charOps || [], font: wFont, noSpace: false });
+              toks.push({ kind: 'chardiff', text: w.text, charOps: sp.charOps || [], font: wFont, noSpace: false, wi });
               idxPos++;
               pushInsertsAt(wi + 1);
               continue;
@@ -3406,36 +3448,37 @@
             if (sp.type === 'prefix') {
               const pfxWords = sp.insertWords || [];
               for (let k = 0; k < pfxWords.length; k++) {
-                toks.push({ kind: 'ins', text: pfxWords[k], font: k === pfxWords.length - 1 ? wFont : domFont, noSpace: false });
+                toks.push({ kind: 'ins', text: pfxWords[k], font: k === pfxWords.length - 1 ? wFont : domFont, noSpace: false, wi: -1 });
               }
-              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: true });
+              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: true, wi });
               idxPos++;
               pushInsertsAt(wi + 1);
               continue;
             }
             if (sp.type === 'suffix') {
-              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
+              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false, wi });
               const sfx0 = sp.insertWords[0] || '';
-              if (sfx0) toks.push({ kind: 'ins', text: sfx0, font: wFont, noSpace: true });
+              if (sfx0) toks.push({ kind: 'ins', text: sfx0, font: wFont, noSpace: true, wi: -1 });
               for (let k = 1; k < sp.insertWords.length; k++) {
-                toks.push({ kind: 'ins', text: sp.insertWords[k], font: domFont, noSpace: false });
+                toks.push({ kind: 'ins', text: sp.insertWords[k], font: domFont, noSpace: false, wi: -1 });
               }
               idxPos++;
               pushInsertsAt(wi + 1);
               continue;
             }
             if (sp.type === 'join' && idxPos + 1 < pWords.length) {
-              const nw = words[pWords[idxPos + 1]];
-              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
-              toks.push({ kind: 'ins', text: '-', font: wFont, noSpace: true });
-              toks.push({ kind: 'doc', text: nw.text, font: nw.font || domFont, noSpace: true });
-              const nextSpans = spanByWordStart.get(pWords[idxPos + 1]);
+              const nwIdx = pWords[idxPos + 1];
+              const nw = words[nwIdx];
+              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false, wi });
+              toks.push({ kind: 'ins', text: '-', font: wFont, noSpace: true, wi: -1 });
+              toks.push({ kind: 'doc', text: nw.text, font: nw.font || domFont, noSpace: true, wi: nwIdx });
+              const nextSpans = spanByWordStart.get(nwIdx);
               const nextSfx = nextSpans && nextSpans.find(s => s.type === 'suffix');
               if (nextSfx) {
                 const sfx0 = nextSfx.insertWords[0] || '';
-                if (sfx0) toks.push({ kind: 'ins', text: sfx0, font: nw.font || domFont, noSpace: true });
+                if (sfx0) toks.push({ kind: 'ins', text: sfx0, font: nw.font || domFont, noSpace: true, wi: -1 });
                 for (let k = 1; k < nextSfx.insertWords.length; k++) {
-                  toks.push({ kind: 'ins', text: nextSfx.insertWords[k], font: domFont, noSpace: false });
+                  toks.push({ kind: 'ins', text: nextSfx.insertWords[k], font: domFont, noSpace: false, wi: -1 });
                 }
               }
               idxPos += 2;
@@ -3443,7 +3486,7 @@
               continue;
             }
           }
-          toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
+          toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false, wi });
           idxPos++;
           pushInsertsAt(wi + 1);
         }
@@ -3486,12 +3529,19 @@
           }
           const drawX = cx + (firstOnLine || tk.noSpace ? 0 : spaceW);
           drawCommands.push({ tk, x: drawX, baseY: cy, w: tw, fz });
+          if (tk.wi >= 0) {
+            expandedWordPos.set(tk.wi, { x: drawX, baseY: cy, w: tw, fz, font: tk.font, text: tk.text });
+          }
           cx = drawX + tw;
           firstOnLine = false;
         }
         cursorBaseY = cy;
-        maxBottomY = Math.max(maxBottomY, cy + fz * 0.55, para.lastFl.line.baseY + fz * 0.55);
+        const bandBotY = Math.max(cy, para.lastFl.line.baseY) + fz * 0.65;
+        maskBands.push({ top: Math.max(0, Math.floor(bandTopY - 4)), bottom: Math.ceil(bandBotY + 6) });
+        maxBottomY = Math.max(maxBottomY, bandBotY);
       }
+
+      if (!maskBands.length) continue;
 
       const c = getOrCreateMarksCanvas(uid);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -3513,11 +3563,33 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Clean white paper mask strictly over the reflowed body band (preserves page edges & headers!)
-      const maskTop = Math.max(0, Math.floor(minTopY - 4));
-      const maskH = Math.max(0, Math.ceil(maxBottomY - maskTop + 12));
+      // Clean white paper mask STRICTLY over edited/shifted paragraph bands (clean paragraphs stay 100% native!)
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(Math.max(0, leftMargin - 14), maskTop, Math.min(w, rightMargin - leftMargin + 36), maskH);
+      const maskX = Math.max(0, leftMargin - 14);
+      const maskW = Math.min(w, rightMargin - leftMargin + 36);
+      for (const band of maskBands) {
+        ctx.fillRect(maskX, band.top, maskW, Math.max(0, band.bottom - band.top));
+      }
+
+      // Paint mapped blue selection highlight over any selected words inside edited paragraphs
+      const selRects = getSelectionRects();
+      if (selRects.length > 0 && expandedWordPos.size > 0) {
+        ctx.fillStyle = 'rgba(180, 213, 254, 0.55)';
+        for (const [wi, pos] of expandedWordPos.entries()) {
+          const rw = words[wi];
+          if (!rw || !rw.fl || !rw.fl.rect) continue;
+          const x1 = rw.fl.rect.left + rw.x;
+          const y1 = rw.fl.rect.top + rw.y;
+          const x2 = x1 + rw.w;
+          const y2 = y1 + rw.h;
+          for (const sr of selRects) {
+            if (rectsIntersect(x1, y1, x2, y2, sr.left, sr.top, sr.right, sr.bottom)) {
+              ctx.fillRect(pos.x - 1, pos.baseY - Math.round(pos.fz * 0.88), pos.w + 3, Math.round(pos.fz * 1.18));
+              break;
+            }
+          }
+        }
+      }
 
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
@@ -3635,6 +3707,44 @@
             }
           }
           paintPlain(tk.text.slice(segPos));
+        }
+      }
+
+      // Draw live mapped black caret if Google Docs' real caret sits inside an edited paragraph on this page!
+      if (selRects.length === 0 && expandedWordPos.size > 0) {
+        const caretEl =
+          document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') ||
+          document.querySelector('.kix-cursor-caret');
+        const cursorWrapper = caretEl ? caretEl.closest('.kix-cursor') : null;
+        const caretVis = caretEl && (!cursorWrapper || (getComputedStyle(cursorWrapper).display !== 'none' && getComputedStyle(cursorWrapper).visibility !== 'hidden'));
+        if (caretVis) {
+          const cr = caretEl.getBoundingClientRect();
+          if (cr && cr.height >= 6 && cr.top >= pageRect.top && cr.bottom <= pageRect.bottom) {
+            const cLocalX = cr.left - pageRect.left;
+            const cMidY = (cr.top - pageRect.top) + cr.height * 0.5;
+            let bestWi = -1;
+            let bestDist = Infinity;
+            for (const wi of expandedWordPos.keys()) {
+              const rw = words[wi];
+              if (!rw || rw.fl.page.uid !== uid) continue;
+              const wy = rw.fl.line.baseY - (rw.fontSize || 16) * 0.4;
+              if (Math.abs(wy - cMidY) > (rw.fontSize || 16) * 0.95) continue;
+              const dx = cLocalX < rw.x ? (rw.x - cLocalX) : (cLocalX > rw.x + rw.w ? (cLocalX - (rw.x + rw.w)) : 0);
+              if (dx < bestDist && dx <= 12) {
+                bestDist = dx;
+                bestWi = wi;
+              }
+            }
+            if (bestWi >= 0) {
+              const rw = words[bestWi];
+              const pos = expandedWordPos.get(bestWi);
+              const frac = rw.w > 0 ? Math.max(0, Math.min(1, (cLocalX - rw.x) / rw.w)) : 0;
+              const mappedX = pos.x + frac * pos.w;
+              const caretH = Math.max(16, Math.round(pos.fz * 1.18));
+              ctx.fillStyle = '#000000';
+              ctx.fillRect(mappedX, pos.baseY - Math.round(pos.fz * 0.92), 1.8, caretH);
+            }
+          }
         }
       }
 
@@ -3872,7 +3982,7 @@
           const key = makeSpanKey(sp);
           if (key !== state.activeHoverKey) continue;
           const editParaIdx = sp.insertTokens?.[0]?.paraIdx ?? -1;
-          if ((sp.type === 'replace' || sp.type === 'chardiff') && sp.insertWords.length > 0) {
+          if (sp.type === 'replace' && sp.insertWords.length > 0) {
             const endW = words[sp.wordEnd];
             const previewWords = scopeInsertWordsForPreview(sp);
             if (endW && previewWords.length) {
@@ -3908,6 +4018,7 @@
                 insertStartX: w.x,
                 expandedText: sp.insertWords.join(' '),
                 noLeadingSpace: true,
+                noTrailingSpace: Boolean(sp.noTrailingSpace),
                 highlightFirstWord: false
               };
             }
@@ -4203,7 +4314,40 @@
       const spanKey = makeSpanKey(sp);
       const isHovered = state.activeHoverKey === spanKey;
 
-      if (sp.type === 'chardiff' && sp.wordStart >= 0 && words[sp.wordStart]) {
+      if (sp.type === 'space' && sp.wordStart >= 0 && words[sp.wordStart]) {
+        // Missing space inside a glued word (e.g. "Thisconnects" -> green ␣ marker between "This" and "connects")
+        const w = words[sp.wordStart];
+        if (isActiveTypingWord(sp.wordStart) || isSkippedCursorWord(sp.wordStart)) continue;
+        const rect = w.fl.rect;
+        const fz = w.fontSize || w.fl.line.fontSize || 15;
+        const font = w.font || w.fl.line.font || `${fz}px Arial`;
+        const uniformH = Math.max(15, Math.round(fz * 1.18));
+        const localTopY = w.fl.line.baseY - Math.round(fz * 0.92);
+        const lowerShiftY = getLowerParaShiftY(w.fl);
+        const rf = activeLayout ? activeLayout.reflowedWordMap.get(w) : null;
+        const shiftMode = rf ? 'shift' : (lowerShiftY > 0.5 ? 'shift' : 'none');
+        const dx = rf ? (rf.dstX - rf.srcX) : 0;
+        const dy = rf ? (rf.dstBaseY - rf.srcBaseY) : lowerShiftY;
+        const rawTotalW = measureTextCached(font, w.text);
+        const charScale = rawTotalW > 0 ? w.w / rawTotalW : 1;
+        for (const splitAt of (sp.splitIndices || [])) {
+          const cxLocal = w.x + measureTextCached(font, w.text.slice(0, splitAt)) * charScale;
+          pushPageItem(w.fl.page.uid, rect, {
+            kind: 'char-ins',
+            style: 'caret',
+            x: cxLocal,
+            y: localTopY,
+            w: 2,
+            h: uniformH,
+            text: '␣',
+            hovered: isHovered,
+            expanded: false,
+            shiftMode,
+            dx,
+            dy
+          });
+        }
+      } else if (sp.type === 'chardiff' && sp.wordStart >= 0 && words[sp.wordStart]) {
         const w = words[sp.wordStart];
         if (isActiveTypingWord(sp.wordStart) || isSkippedCursorWord(sp.wordStart)) continue;
         const rect = w.fl.rect;
@@ -5138,12 +5282,20 @@
             insertStartX: w.x,
             expandedText: pfxText,
             noLeadingSpace: true,
+            noTrailingSpace: Boolean(touchingPrefixSpan.noTrailingSpace),
             highlightFirstWord: true,
             caretLocalX: cRect.left - w.fl.rect.left,
             caretLocalTop: cRect.top - w.fl.rect.top,
             caretLocalH: cRect.height
           }
         };
+      }
+      // Never expand a whole-word orange replace when cursor touches a surgical chardiff or missing-space split!
+      const touchingSurgicalSpan = (stream.spans || []).find(
+        sp => (sp.type === 'chardiff' || sp.type === 'space') && !isSpanIgnored(sp, words) && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
+      );
+      if (touchingSurgicalSpan) {
+        return null;
       }
       const touchingReplaceSpan = (stream.spans || []).find(
         sp => sp.type === 'replace' && !isSpanIgnored(sp, words) && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1

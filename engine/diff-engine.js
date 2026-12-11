@@ -165,9 +165,48 @@
   }
 
   /**
+   * Classify a glued-word missing-space edit (e.g. "Thisconnects" -> ["This", "connects"]).
+   * Returns { splitIndices: [4], targetWords: ["This", "connects"], extraWords: [...] } or null.
+   */
+  function classifySpaceSplit(canvasWord, insertWords) {
+    if (!canvasWord || !insertWords || insertWords.length < 2) return null;
+    const t = normStrict(canvasWord.text);
+    if (!t || t.length < 3) return null;
+    const maxK = Math.min(3, insertWords.length);
+    for (let k = maxK; k >= 2; k--) {
+      const parts = [];
+      let joined = '';
+      let valid = true;
+      for (let r = 0; r < k; r++) {
+        const s = normStrict(insertWords[r]);
+        if (!s) { valid = false; break; }
+        parts.push(s);
+        joined += s;
+      }
+      if (!valid) continue;
+      if (t === joined) {
+        const splitIndices = [];
+        let acc = 0;
+        for (let r = 0; r < k - 1; r++) {
+          acc += parts[r].length;
+          splitIndices.push(acc);
+        }
+        return {
+          splitIndices,
+          targetWords: insertWords.slice(0, k),
+          extraWords: insertWords.slice(k),
+          consumedCount: k
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
    * Compute minimal character-level diff for close single-word edits
    * (e.g. "realtor's" -> "creator's" => ins "c" at 0 + del "l" at 3..4;
-   *       "Ringleblum" -> "Ringelblum"; "tench" -> "trench"; "fasts" -> "facts").
+   *       "Ringleblum" -> "Ringelblum"; "tench" -> "trench"; "fasts" -> "facts";
+   *       "it." -> "it"; "Poland." -> "Poland").
    * Returns null if words are too dissimilar (so whole-word orange replace is used).
    */
   function classifyCharDiff(canvasWord, targetRaw) {
@@ -177,7 +216,7 @@
     if (!a || !b || a === b) return null;
     if (a.length > 36 || b.length > 36) return null;
 
-    // Fast path: pure capitalization change of ANY length (e.g. "was" -> "Was", "in" -> "In", "art" -> "Art")
+    // Fast path 1: pure capitalization change of ANY length (e.g. "was" -> "Was", "in" -> "In", "art" -> "Art")
     if (a.length === b.length && a.toLowerCase() === b.toLowerCase()) {
       const capOps = [];
       let k = 0;
@@ -198,6 +237,40 @@
         return { charOps: capOps, targetWord: targetRaw };
       }
       return null;
+    }
+
+    // Fast path 2: pure leading/trailing punctuation change of ANY core length (e.g. "it." -> "it", "is," -> "is", "a," -> "a.")
+    const pa = splitWordPunct(a);
+    const pb = splitWordPunct(b);
+    if (pa.core.length >= 1 && pa.core === pb.core && (pa.lead !== pb.lead || pa.trail !== pb.trail)) {
+      // Pure trailing punct addition is already handled by classifySuffixEdit; pure leading by classifyPrefixEdit
+      const isPureTrailAdd = pa.lead === pb.lead && pb.trail.startsWith(pa.trail) && pb.trail.length > pa.trail.length;
+      const isPureLeadAdd = pa.trail === pb.trail && pb.lead.endsWith(pa.lead) && pb.lead.length > pa.lead.length;
+      if (!isPureTrailAdd && !isPureLeadAdd) {
+        const pOps = [];
+        if (pa.lead !== pb.lead) {
+          if (pa.lead && pb.lead) {
+            pOps.push({ op: 'rep', start: 0, end: pa.lead.length, delText: pa.lead, insText: pb.lead });
+          } else if (pa.lead) {
+            pOps.push({ op: 'del', start: 0, end: pa.lead.length, text: pa.lead });
+          } else {
+            pOps.push({ op: 'ins', at: 0, text: pb.lead });
+          }
+        }
+        if (pa.trail !== pb.trail) {
+          const tStart = pa.lead.length + pa.core.length;
+          if (pa.trail && pb.trail) {
+            pOps.push({ op: 'rep', start: tStart, end: a.length, delText: pa.trail, insText: pb.trail });
+          } else if (pa.trail) {
+            pOps.push({ op: 'del', start: tStart, end: a.length, text: pa.trail });
+          } else {
+            pOps.push({ op: 'ins', at: tStart, text: pb.trail });
+          }
+        }
+        if (pOps.length >= 1 && pOps.length <= 2) {
+          return { charOps: pOps, targetWord: targetRaw };
+        }
+      }
     }
 
     // Pure prefix addition is already handled by classifySuffixEdit
@@ -1048,6 +1121,12 @@
             ttStrict.startsWith(cwStrict)
           ) {
             diagScore = ttIsContent ? 6 : 3;
+          } else if (
+            cwStrictLen >= 3 &&
+            cwStrictLen < ttStrict.length &&
+            ttStrict.endsWith(cwStrict)
+          ) {
+            diagScore = ttIsContent ? 6 : 3;
           } else if (cwLoose && ttLoose) {
             const nb = nearWordBonus(cwLoose, ttLoose, ttIsContent);
             if (nb > 0) diagScore = nb;
@@ -1371,6 +1450,14 @@
               wordStates[k + r] = 'matched';
               wordTargetIdx[k + r] = matchedTok.idx;
             }
+            // Move any tokens trapped in internal slots between the split halves to AFTER the joined word
+            // (prevents wrapped URLs like "https://" + "www..." from inserting the next paragraph mid-URL!)
+            for (let mid = k + 1; mid < k + spanLen; mid++) {
+              if (slotGhosts[mid] && slotGhosts[mid].length > 0) {
+                slotGhosts[k + spanLen].unshift(...slotGhosts[mid]);
+                slotGhosts[mid] = [];
+              }
+            }
             k += spanLen - 1;
             reconciled = true;
           }
@@ -1418,6 +1505,39 @@
         wordStates[k] = 'wrong';
         if (tIdx >= 0) slotGhosts[k + 1].unshift(targetTokens[tIdx]);
         wordTargetIdx[k] = -1;
+      }
+    }
+
+    // Absorb isolated 2-word pure-stopword islands (e.g. "of the", "in the", "is a") bounded on BOTH sides by large edits
+    for (let k = 1; k < n - 2; k++) {
+      if (wordStates[k] !== 'matched' || wordStates[k + 1] !== 'matched') continue;
+      if (!TINY_STOP.has(canvasWords[k].loose) || !TINY_STOP.has(canvasWords[k + 1].loose)) continue;
+      if (slotGhosts[k + 1] && slotGhosts[k + 1].length > 0) continue;
+      const t0 = wordTargetIdx[k];
+      const t1 = wordTargetIdx[k + 1];
+      if (t0 < 0 || t1 < 0 || !targetTokens[t0] || !targetTokens[t1]) continue;
+      if (targetTokens[t0].isParaStart || targetTokens[t0].paraIdx !== targetTokens[t1].paraIdx) continue;
+      const kPara = targetTokens[t0].paraIdx;
+      const leftWrong = wordStates[k - 1] === 'wrong';
+      const rightWrong = wordStates[k + 2] === 'wrong';
+      const leftSameParaGhost = slotGhosts[k].some(tk => tk && tk.paraIdx === kPara);
+      const rightSameParaGhost = slotGhosts[k + 2].some(tk => tk && tk.paraIdx === kPara);
+      if (!(leftWrong || leftSameParaGhost) || !(rightWrong || rightSameParaGhost)) continue;
+      let leftSpan = slotGhosts[k].filter(tk => tk && tk.paraIdx === kPara).length;
+      for (let l = k - 1; l >= 0 && wordStates[l] === 'wrong'; l--) {
+        leftSpan += 1 + slotGhosts[l].filter(tk => tk && tk.paraIdx === kPara).length;
+      }
+      let rightSpan = slotGhosts[k + 2].filter(tk => tk && tk.paraIdx === kPara).length;
+      for (let r = k + 2; r < n && wordStates[r] === 'wrong'; r++) {
+        rightSpan += 1 + slotGhosts[r + 1].filter(tk => tk && tk.paraIdx === kPara).length;
+      }
+      if (leftSpan + rightSpan >= 6) {
+        wordStates[k] = 'wrong';
+        wordStates[k + 1] = 'wrong';
+        slotGhosts[k + 2].unshift(targetTokens[t0], targetTokens[t1]);
+        wordTargetIdx[k] = -1;
+        wordTargetIdx[k + 1] = -1;
+        k++;
       }
     }
 
@@ -1490,12 +1610,30 @@
     let ti = 0;
     while (ci < cLen && ti < tLen) {
       let best = null;
-      for (let dc = 0; dc <= Math.min(3, cLen - 1 - ci) && !best; dc++) {
+      for (let dc = 0; dc <= Math.min(6, cLen - 1 - ci) && !best; dc++) {
         const a = ci + dc;
-        for (let dt = 0; dt <= Math.min(3, tLen - 1 - ti) && !best; dt++) {
+        for (let dt = 0; dt <= Math.min(6, tLen - 1 - ti) && !best; dt++) {
           const b = ti + dt;
           const tRaw = typeof insToks[b] === 'string' ? insToks[b] : insToks[b].raw;
           const tStrict = normStrict(tRaw);
+
+          // 0. Glued-word missing-space split (e.g. "Thisconnects" -> ["This", "connects"])
+          if (b + 1 < tLen) {
+            const remRaw = insToks.slice(b, Math.min(tLen, b + 3)).map(tk => typeof tk === 'string' ? tk : tk.raw);
+            const spSplit = classifySpaceSplit(words[startIdx + a], remRaw);
+            if (spSplit) {
+              best = {
+                kind: 'space',
+                cStart: a,
+                cEnd: a,
+                tIdx: b,
+                tEnd: b + spSplit.consumedCount - 1,
+                splitIndices: spSplit.splitIndices,
+                targetWords: spSplit.targetWords
+              };
+              break;
+            }
+          }
 
           // 1. Compound hyphen join
           if (tStrict.includes('-')) {
@@ -1525,8 +1663,9 @@
             if (best) break;
           }
 
-          // 2. Exact strict word match
+          // 2. Exact strict word match (skip far-away tiny stopwords so we don't lock onto random "of"/"a")
           if (words[startIdx + a].strict === tStrict) {
+            if ((dc > 2 || dt > 2) && TINY_STOP.has(words[startIdx + a].loose)) continue;
             best = { kind: 'exact', cStart: a, cEnd: a, tIdx: b };
             break;
           }
@@ -1545,7 +1684,7 @@
             break;
           }
 
-          // 4. Surgical char-level word edit (e.g. "realtor's" -> "creator's")
+          // 4. Surgical char-level word edit (e.g. "realtor's" -> "creator's", "it." -> "it")
           const cd = classifyCharDiff(words[startIdx + a], tRaw);
           if (cd) {
             best = { kind: 'chardiff', cStart: a, cEnd: a, tIdx: b, charOps: cd.charOps, targetWord: cd.targetWord };
@@ -1556,7 +1695,7 @@
       if (!best) break;
       anchors.push(best);
       ci = best.cEnd + 1;
-      ti = best.tIdx + 1;
+      ti = (best.tEnd !== undefined ? best.tEnd : best.tIdx) + 1;
     }
 
     if (!anchors.length) return null;
@@ -1569,11 +1708,37 @@
       const subToks = hasT ? insToks.slice(tA, tB + 1) : [];
       const subWords = subToks.map(t => typeof t === 'string' ? t : t.raw);
       if (hasC && hasT) {
-        const sfx = cA === cB ? classifySuffixEdit(words[startIdx + cA], subWords) : null;
-        const cd = !sfx && cA === cB && subWords.length === 1
+        const spSplit = cA === cB && subWords.length >= 2 ? classifySpaceSplit(words[startIdx + cA], subWords) : null;
+        const sfx = !spSplit && cA === cB ? classifySuffixEdit(words[startIdx + cA], subWords) : null;
+        const pfx = !spSplit && !sfx && cA === cB ? classifyPrefixEdit(words[startIdx + cA], subWords) : null;
+        const cd = !spSplit && !sfx && !pfx && cA === cB && subWords.length === 1
           ? classifyCharDiff(words[startIdx + cA], subWords[0])
           : null;
-        if (sfx) {
+        if (spSplit) {
+          out.push({
+            type: 'space',
+            wordStart: startIdx + cA,
+            wordEnd: startIdx + cA,
+            deleteText: '',
+            insertTokens: subToks.slice(0, spSplit.consumedCount),
+            insertWords: spSplit.targetWords,
+            splitIndices: spSplit.splitIndices,
+            noLeadingSpace: true,
+            slot: startIdx + cA + 1
+          });
+          if (spSplit.extraWords.length > 0) {
+            out.push({
+              type: 'insert',
+              wordStart: -1,
+              wordEnd: -1,
+              deleteText: '',
+              insertTokens: subToks.slice(spSplit.consumedCount),
+              insertWords: spSplit.extraWords,
+              noLeadingSpace: false,
+              slot: startIdx + cA + 1
+            });
+          }
+        } else if (sfx) {
           out.push({
             type: 'suffix',
             wordStart: startIdx + cA,
@@ -1584,6 +1749,19 @@
             fullTargetWords: subWords,
             noLeadingSpace: true,
             slot: startIdx + cA + 1
+          });
+        } else if (pfx) {
+          out.push({
+            type: 'prefix',
+            wordStart: startIdx + cA,
+            wordEnd: startIdx + cA,
+            deleteText: '',
+            insertTokens: subToks,
+            insertWords: [...pfx.leadingWords, pfx.prefixText],
+            fullTargetWords: subWords,
+            noLeadingSpace: false,
+            noTrailingSpace: true,
+            slot: startIdx + cA
           });
         } else if (cd) {
           out.push({
@@ -1711,6 +1889,19 @@
           noTrailingSpace: true,
           slot: startIdx + an.cStart
         });
+      } else if (an.kind === 'space') {
+        const anEnd = an.tEnd !== undefined ? an.tEnd : an.tIdx;
+        out.push({
+          type: 'space',
+          wordStart: startIdx + an.cStart,
+          wordEnd: startIdx + an.cStart,
+          deleteText: '',
+          insertTokens: insToks.slice(an.tIdx, anEnd + 1),
+          insertWords: an.targetWords,
+          splitIndices: an.splitIndices,
+          noLeadingSpace: true,
+          slot: startIdx + an.cStart + 1
+        });
       } else if (an.kind === 'chardiff') {
         out.push({
           type: 'chardiff',
@@ -1726,7 +1917,7 @@
         });
       }
       prevC = an.cEnd + 1;
-      prevT = consumedNextInsert ? nextTIdx : (an.tIdx + 1);
+      prevT = consumedNextInsert ? nextTIdx : ((an.tEnd !== undefined ? an.tEnd : an.tIdx) + 1);
     }
     emitGap(prevC, cLen - 1, prevT, tLen - 1);
     return out;
@@ -1763,17 +1954,44 @@
         const insWords = insToks.map(t => typeof t === 'string' ? t : t.raw);
         const firstPara = insToks.length && typeof insToks[0] === 'object' ? insToks[0].paraIdx : -1;
         const crossesPara = insToks.some((tk, idx) => idx > 0 && typeof tk === 'object' && (tk.isParaStart || (firstPara >= 0 && tk.paraIdx !== firstPara)));
-        const suffixInfo = (i === j && insWords.length > 0 && !crossesPara)
+        const spaceInfo = (i === j && insWords.length >= 2 && !crossesPara)
+          ? classifySpaceSplit(words[i], insWords)
+          : null;
+        const suffixInfo = (!spaceInfo && i === j && insWords.length > 0 && !crossesPara)
           ? classifySuffixEdit(words[i], insWords)
           : null;
-        const prefixInfo = (!suffixInfo && i === j && insWords.length > 0 && !crossesPara)
+        const prefixInfo = (!spaceInfo && !suffixInfo && i === j && insWords.length > 0 && !crossesPara)
           ? classifyPrefixEdit(words[i], insWords)
           : null;
-        const charDiffInfo = (!suffixInfo && !prefixInfo && i === j && insWords.length === 1 && !crossesPara)
+        const charDiffInfo = (!spaceInfo && !suffixInfo && !prefixInfo && i === j && insWords.length === 1 && !crossesPara)
           ? classifyCharDiff(words[i], insWords[0])
           : null;
 
-        if (suffixInfo) {
+        if (spaceInfo) {
+          spans.push({
+            type: 'space',
+            wordStart: i,
+            wordEnd: i,
+            deleteText: '',
+            insertTokens: insToks.slice(0, spaceInfo.consumedCount),
+            insertWords: spaceInfo.targetWords,
+            splitIndices: spaceInfo.splitIndices,
+            noLeadingSpace: true,
+            slot: i + 1
+          });
+          if (spaceInfo.extraWords.length > 0) {
+            spans.push({
+              type: 'insert',
+              wordStart: -1,
+              wordEnd: -1,
+              deleteText: '',
+              insertTokens: insToks.slice(spaceInfo.consumedCount),
+              insertWords: spaceInfo.extraWords,
+              noLeadingSpace: false,
+              slot: i + 1
+            });
+          }
+        } else if (suffixInfo) {
           spans.push({
             type: 'suffix',
             wordStart: i,
@@ -2313,6 +2531,8 @@
     buildFullDocBlueprint,
     areSemanticallyEquivalent,
     classifySuffixEdit,
+    classifyPrefixEdit,
+    classifySpaceSplit,
     classifyCharDiff
   };
 
