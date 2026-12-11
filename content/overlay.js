@@ -44,6 +44,7 @@
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_HIDDEN = `docmatica_hidden_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
+  const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
 
   const Storage = {
     async get(key) {
@@ -72,6 +73,7 @@
     lastActiveViewMode: 'live',
     isHidden: false,
     showAllTags: false,
+    semanticLenient: true,
     targetText: '',
     modelText: '',
     pages: [],
@@ -289,14 +291,17 @@
       background: rgba(220, 38, 38, 0.22);
     }
 
-    /* Distinct replace styling: red strikethrough + dotted blue underline + blue › pip */
+    /* Distinct replace styling: ORANGE highlight + orange strike + dotted orange underline + orange › pip */
     .dm-del-box.dm-rep-box {
-      background: rgba(220, 38, 38, 0.11);
-      border-bottom: 1.5px dotted rgba(37, 99, 235, 0.45);
+      background: rgba(234, 88, 12, 0.13);
+      border-bottom: 1.5px dotted rgba(234, 88, 12, 0.55);
+    }
+    .dm-del-box.dm-rep-box::after {
+      background: rgba(234, 88, 12, 0.85);
     }
     .dm-del-box.dm-rep-box.dm-hovered {
-      background: rgba(220, 38, 38, 0.17);
-      border-bottom-color: rgba(37, 99, 235, 0.85);
+      background: rgba(234, 88, 12, 0.21);
+      border-bottom-color: rgba(234, 88, 12, 0.92);
     }
     .dm-del-box.dm-rep-end::before {
       content: '›';
@@ -313,9 +318,9 @@
       font-weight: 700;
       line-height: 1;
       color: #ffffff;
-      background: #2563eb;
+      background: #ea580c;
       border-radius: 2px;
-      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+      box-shadow: 0 1px 2px rgba(234, 88, 12, 0.28);
       transition: opacity 100ms ease;
     }
     .dm-del-box.dm-rep-end.dm-expanded::before {
@@ -339,11 +344,11 @@
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
     }
 
-    /* Blueprint insertion tick (pure insertions, suffix additions & missing-paragraph gaps) */
+    /* Blueprint insertion tick: GREEN for additions & missing-paragraph gaps */
     .dm-ins-tick {
       position: fixed;
       width: 1.5px;
-      background: #2563eb;
+      background: #16a34a;
       pointer-events: none;
       z-index: 3;
       transition: background 110ms ease;
@@ -362,18 +367,44 @@
       font-weight: 700;
       line-height: 1;
       color: #ffffff;
-      background: #2563eb;
+      background: #16a34a;
       border-radius: 2px;
-      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+      box-shadow: 0 1px 2px rgba(22, 163, 74, 0.28);
     }
     .dm-ins-tick.dm-hovered {
-      background: #1d4ed8;
+      background: #15803d;
     }
     .dm-ins-tick.dm-hovered::before {
-      background: #1d4ed8;
+      background: #15803d;
       transform: scale(1.08);
     }
     .dm-ins-tick.dm-expanded {
+      opacity: 0;
+    }
+
+    /* Direct inline GREEN character badge for missing hyphens ("-") & punctuation (",", ".") */
+    .dm-ins-char {
+      position: fixed;
+      display: inline-flex;
+      align-items: flex-end;
+      justify-content: center;
+      font-weight: 700;
+      line-height: 1.08;
+      color: #15803d;
+      background: rgba(22, 163, 74, 0.16);
+      border-bottom: 1.5px solid rgba(22, 163, 74, 0.65);
+      border-radius: 2px;
+      padding: 0 2px 1px;
+      min-width: 7px;
+      pointer-events: none;
+      z-index: 4;
+      transition: background 100ms ease, transform 100ms ease;
+    }
+    .dm-ins-char.dm-hovered {
+      background: rgba(22, 163, 74, 0.24);
+      color: #166534;
+    }
+    .dm-ins-char.dm-expanded {
       opacity: 0;
     }
 
@@ -986,6 +1017,7 @@
         <span class="dm-cadence-dot idle" id="dm-cadence-dot"></span>
         <span>Pace</span>
       </button>
+      <button class="dm-pill-btn active" id="dm-flex-btn" title="Semantic leniency ON — allow synonyms like fields ≈ dimensions (Alt+L)">Flex</button>
       <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
       <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
       <div class="dm-div"></div>
@@ -1015,6 +1047,7 @@
   const $nextBtn = shadow.getElementById('dm-next-btn');
   const $hintsBtn = shadow.getElementById('dm-hints-btn');
   const $paceBtn = shadow.getElementById('dm-pace-btn');
+  const $flexBtn = shadow.getElementById('dm-flex-btn');
   const $cadenceDot = shadow.getElementById('dm-cadence-dot');
   const $rereadPill = shadow.getElementById('dm-reread-pill');
   const $rereadArc = shadow.getElementById('dm-reread-arc');
@@ -1030,13 +1063,37 @@
   const measureCanvas = document.createElement('canvas');
   measureCanvas.dataset.docmaticaInternal = '1';
   const measureCtx = measureCanvas.getContext('2d');
+  const overlayMeasureCache = new Map();
+  function measureTextCached(font, str) {
+    const key = font + '\0' + str;
+    let w = overlayMeasureCache.get(key);
+    if (w !== undefined) return w;
+    if (measureCtx.font !== font) measureCtx.font = font;
+    w = measureCtx.measureText(str).width;
+    if (overlayMeasureCache.size > 6000) overlayMeasureCache.clear();
+    overlayMeasureCache.set(key, w);
+    return w;
+  }
+
+  // Persistent GPU-backed compositor canvas (reused across frames & cropped to dirty vertical band!)
+  const persistentExpandCanvas = document.createElement('canvas');
+  persistentExpandCanvas.className = 'dm-expand-canvas';
+  persistentExpandCanvas.dataset.docmaticaInternal = '1';
+
+  // Stream-DP alignment cache (0.00ms DP on hover, cursor moves, arrow keys, and UI toggles!)
+  let cachedStreamSig = '';
+  let cachedStreamObj = null;
+  function invalidateStreamCache() {
+    cachedStreamSig = '';
+    cachedStreamObj = null;
+  }
 
   // Scroll-anchored Shadow DOM host mounted directly inside `.kix-appview-editor` so overlays
   // scroll on the browser's GPU compositor thread at 120Hz with 0px lag!
   const SCROLL_CSS = CSS
     .replace(/#dm-live-layer\s*\{[\s\S]*?\}/, '#dm-scroll-live { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; }')
     .replace(/#dm-fx-layer\s*\{[\s\S]*?\}/, '#dm-scroll-fx { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: 26; }')
-    .replace(/(\.dm-(?:del-box|del-hover-pill|ins-tick|interline|expand-canvas|done-pop|focus-ring|p-badge|pace-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
+    .replace(/(\.dm-(?:del-box|del-hover-pill|ins-tick|ins-char|interline|expand-canvas|done-pop|focus-ring|p-badge|pace-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
 
   let scrollHost = null;
   let scrollShadow = null;
@@ -2038,8 +2095,7 @@
 
     const baseFont = getDominantBaseFont(paraWords, insertLine);
     const fontSize = parseCssFontSize(baseFont) || insertLine.line.fontSize || 15;
-    measureCtx.font = baseFont;
-    const spaceW = Math.max(3, measureCtx.measureText(' ').width || fontSize * 0.28);
+    const spaceW = Math.max(3, measureTextCached(baseFont, ' ') || fontSize * 0.28);
 
     // Derive exact paragraph line pitch from its own lines when >= 2 lines exist
     let linePitch = page.linePitch || Math.round(fontSize * 1.85);
@@ -2084,8 +2140,11 @@
         ? exp.trailingCaretBaseY
         : insertLine.line.baseY);
     const eraseStartX = isMissingGap ? 0 : Math.max(0, exp.insertStartX);
-    const replaceExtraGap = exp.kind === 'replace' ? 3 : 0;
+    const replaceExtraGap = exp.kind === 'replace' ? 4 : 0;
     let curX = exp.insertStartX + ((exp.noLeadingSpace && !hasExplicitLeadingSpace) ? 0 : spaceW + replaceExtraGap);
+    if (typeof exp.caretLocalX === 'number' && Math.abs(exp.caretLocalX - exp.insertStartX) <= 6) {
+      curX = Math.max(curX, exp.caretLocalX + 6);
+    }
 
     const MAX_EXPAND_LINES = exp.source === 'hover' ? 8 : 6;
     const expandedSegs = [];
@@ -2108,14 +2167,14 @@
 
     for (let ti = 0; ti < tokens.length; ti++) {
       const tok = tokens[ti];
-      const tokW = measureCtx.measureText(tok).width;
+      const tokW = measureTextCached(baseFont, tok);
       const needSpace = segText.length > 0;
       const nextW = segW + (needSpace ? spaceW : 0) + tokW;
 
       if (segX + nextW > maxRightX && (segText.length > 0 || segX > bodyLeftX + 4)) {
         if (expandedSegs.length >= MAX_EXPAND_LINES - 1 && segText.length > 0) {
           const ell = ' …';
-          const ellW = measureCtx.measureText(ell).width;
+          const ellW = measureTextCached(baseFont, ell);
           segText += ell;
           segW += ellW;
           curX = segX + segW;
@@ -2135,7 +2194,7 @@
           segBaseY = curBaseY;
         }
         segText = needSpace ? `${segText} ${tok}` : tok;
-        segW = measureCtx.measureText(segText).width;
+        segW = nextW;
         curX = segX + segW;
       }
     }
@@ -2284,7 +2343,10 @@
       reflowedWordMap,
       highlightFirstWord: Boolean(exp.highlightFirstWord),
       isTrailingEmptyLine: Boolean(exp.isTrailingEmptyLine),
-      hasMoreAfterHorizon: Boolean(exp.hasMoreAfterHorizon)
+      hasMoreAfterHorizon: Boolean(exp.hasMoreAfterHorizon),
+      caretLocalX: typeof exp.caretLocalX === 'number' ? exp.caretLocalX : null,
+      caretLocalTop: typeof exp.caretLocalTop === 'number' ? exp.caretLocalTop : null,
+      caretLocalH: typeof exp.caretLocalH === 'number' ? exp.caretLocalH : null
     };
   }
 
@@ -2321,29 +2383,44 @@
     );
     const extraH = neededBottom > pageH ? Math.min(260, Math.ceil(neededBottom - pageH)) : 0;
     const totalH = pageH + extraH;
-    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+    // Crop compositor canvas strictly to the dirty vertical band (10x-20x fewer GPU pixels!)
+    const bandTop = Math.max(0, Math.floor(layout.editLineTop - 4));
+    const bandBottom = curDeltaY > 0.5
+      ? totalH
+      : Math.min(totalH, Math.max(layout.paraOrigBottom, layout.expandedContentBottom) + 8);
+    const bandH = Math.max(16, Math.ceil(bandBottom - bandTop));
 
     const targetW = Math.max(1, Math.round(pageW * dpr));
-    const targetH = Math.max(1, Math.round(totalH * dpr));
+    const targetH = Math.max(1, Math.round(bandH * dpr));
     if (canvasOut.width !== targetW || canvasOut.height !== targetH) {
       canvasOut.width = targetW;
       canvasOut.height = targetH;
     }
     canvasOut.style.left = `${toX(layout.pageRect.left)}px`;
-    canvasOut.style.top = `${toY(layout.pageRect.top)}px`;
+    canvasOut.style.top = `${toY(layout.pageRect.top + bandTop)}px`;
     canvasOut.style.width = `${pageW}px`;
-    canvasOut.style.height = `${totalH}px`;
+    canvasOut.style.height = `${bandH}px`;
 
     const ctx = canvasOut.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, pageW, totalH);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, -bandTop * dpr);
+    ctx.clearRect(0, bandTop, pageW, bandH);
     if (ease <= 0.002) return;
 
     const srcScaleX = kixCanvas.width / pageW;
     const srcScaleY = kixCanvas.height / pageH;
 
     // 1. Paint clean opaque paper ONLY over the modified portion of the edit line / gap & paragraph below
+    //    (Always start AFTER the live blinking caret so the cursor is NEVER hidden!)
+    let editClearX = layout.kind === 'replace'
+      ? Math.min(pageW, layout.eraseStartX + 3.5)
+      : Math.max(0, layout.eraseStartX + 1.5);
+    if (typeof layout.caretLocalX === 'number' && Math.abs(layout.caretLocalX - layout.eraseStartX) <= 6) {
+      editClearX = Math.max(editClearX, layout.caretLocalX + 3.5);
+    }
+
     ctx.fillStyle = '#ffffff';
     if (layout.isMissingGap) {
       const clearTop = layout.editLineTop;
@@ -2360,8 +2437,7 @@
       }
     } else {
       if (!layout.isTrailingEmptyLine) {
-        const clearX = Math.max(0, layout.eraseStartX - 1);
-        ctx.fillRect(clearX, layout.editLineTop, Math.max(0, pageW - clearX), Math.max(0, layout.editLineBottom - layout.editLineTop));
+        ctx.fillRect(editClearX, layout.editLineTop, Math.max(0, pageW - editClearX), Math.max(0, layout.editLineBottom - layout.editLineTop));
       }
       const belowEditTop = layout.isTrailingEmptyLine ? layout.paraOrigBottom : layout.editLineBottom;
       const expandedParaBot = layout.paraOrigBottom + curDeltaY;
@@ -2442,7 +2518,9 @@
     }
 
     // 4. Draw the expanded blueprint text natively in the document's exact font & baseline
+    //    Traffic-light palette: ORANGE for replace, GREEN for add/insert/suffix/missing-gap, monochrome ink for live typing ghost!
     const isTypingGhost = layout.source === 'cursor';
+    const isReplaceExpand = !isTypingGhost && layout.kind === 'replace';
     ctx.save();
     ctx.globalAlpha = Math.min(1, ease * 1.15);
     ctx.font = layout.baseFont;
@@ -2456,24 +2534,28 @@
       const ph = layout.ascent + layout.descent + 2;
 
       drawRoundedRectPath(ctx, px, py, pw, ph, 2.5);
-      ctx.fillStyle = isTypingGhost ? 'rgba(15, 23, 42, 0.035)' : 'rgba(37, 99, 235, 0.085)';
+      ctx.fillStyle = isTypingGhost
+        ? 'rgba(15, 23, 42, 0.035)'
+        : isReplaceExpand
+          ? 'rgba(234, 88, 12, 0.095)'
+          : 'rgba(22, 163, 74, 0.095)';
       ctx.fill();
 
       if (!isTypingGhost) {
-        ctx.fillStyle = 'rgba(37, 99, 235, 0.34)';
+        ctx.fillStyle = isReplaceExpand ? 'rgba(234, 88, 12, 0.42)' : 'rgba(22, 163, 74, 0.42)';
         ctx.fillRect(px + 1, seg.baseY + Math.max(2, layout.descent * 0.45), Math.max(0, pw - 2), 1.25);
         if (si === 0) {
-          ctx.fillStyle = 'rgba(37, 99, 235, 0.62)';
+          ctx.fillStyle = isReplaceExpand ? 'rgba(234, 88, 12, 0.72)' : 'rgba(22, 163, 74, 0.72)';
           ctx.fillRect(px, py + 1, 1.5, Math.max(0, ph - 2));
         }
-        ctx.fillStyle = 'rgba(29, 78, 216, 0.92)';
+        ctx.fillStyle = isReplaceExpand ? 'rgba(194, 65, 12, 0.94)' : 'rgba(21, 128, 61, 0.94)';
         ctx.fillText(seg.text, seg.x, seg.baseY);
       } else if (si === 0 && layout.highlightFirstWord) {
         const m = /^(\s*\S+)([\s\S]*)$/.exec(seg.text);
         if (m) {
           const w1 = m[1];
           const rest = m[2];
-          const w1Width = ctx.measureText(w1).width;
+          const w1Width = measureTextCached(layout.baseFont, w1);
           ctx.fillStyle = 'rgba(0, 0, 0, 0.64)';
           ctx.fillText(w1, seg.x, seg.baseY);
           ctx.save();
@@ -2508,6 +2590,20 @@
       }
     }
     ctx.restore();
+
+    // 5. Fail-safe transparent caret punch-through corridor so Google Docs' live blinking caret is NEVER hidden!
+    if (
+      typeof layout.caretLocalX === 'number' &&
+      typeof layout.caretLocalTop === 'number' &&
+      layout.caretLocalX <= editClearX + 2
+    ) {
+      ctx.clearRect(
+        layout.caretLocalX - 1.5,
+        layout.caretLocalTop - 1,
+        4.5,
+        (layout.caretLocalH || 19) + 2
+      );
+    }
   }
 
   function applyOverlayBindings(bindings, progress) {
@@ -2784,7 +2880,30 @@
     }
 
     const frag = document.createDocumentFragment();
-    const stream = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText);
+    const streamSig = `${lastSnapshotSeq}|${state.semanticLenient ? 1 : 0}|${state.targetText.length}|${state.targetText.slice(0, 32)}|${state.targetText.slice(-32)}`;
+    let stream;
+    if (cachedStreamObj && cachedStreamSig === streamSig && cachedStreamObj.flatLinesLen === flatLines.length) {
+      // O(1) DP cache hit! Refresh live page rects in case editor scrolled slightly
+      const rectByUid = new Map();
+      for (const vp of validPages) rectByUid.set(vp.page.uid, vp);
+      for (const fl of cachedStreamObj.bodyLines) {
+        const vp = rectByUid.get(fl.page.uid);
+        if (vp) {
+          fl.rect = vp.rect;
+          fl.canvasEl = vp.canvasEl;
+          fl.screenTop = vp.rect.top + fl.line.y;
+          fl.screenBottom = vp.rect.top + fl.line.y + fl.line.h;
+        }
+      }
+      stream = cachedStreamObj;
+    } else {
+      stream = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText, {
+        semanticLenient: state.semanticLenient
+      });
+      stream.flatLinesLen = flatLines.length;
+      cachedStreamSig = streamSig;
+      cachedStreamObj = stream;
+    }
     const {
       words,
       bodyLines,
@@ -3058,26 +3177,22 @@
     let expandCanvas = null;
     let shouldAnimateOpen = false;
     if (activeLayout) {
-      expandCanvas = document.createElement('canvas');
-      expandCanvas.className = 'dm-expand-canvas';
-      expandCanvas.dataset.docmaticaInternal = '1';
+      // Reuse single persistent dirty-band GPU canvas (zero 14MB GPU allocation per keystroke!)
+      expandCanvas = persistentExpandCanvas;
       frag.appendChild(expandCanvas);
       state.animCanvasEl = expandCanvas;
 
-      if (state.animKey !== activeLayout.key) {
-        const wasSameSourceCursor =
-          activeLayout.source === 'cursor' &&
-          state.animKey &&
-          state.animKey.startsWith(`cursor:${activeLayout.paraIdx}:`);
+      const isInstantCursor = activeLayout.source === 'cursor' || activeLayout.source === 'cursor-replace';
+      if (isInstantCursor) {
+        stopExpansionAnim();
         state.animKey = activeLayout.key;
-        if (wasSameSourceCursor) {
-          state.animProgress = 1;
-          state.animTarget = 1;
-        } else {
-          state.animProgress = 0;
-          state.animTarget = 1;
-          shouldAnimateOpen = true;
-        }
+        state.animProgress = 1;
+        state.animTarget = 1;
+      } else if (state.animKey !== activeLayout.key) {
+        state.animKey = activeLayout.key;
+        state.animProgress = 0;
+        state.animTarget = 1;
+        shouldAnimateOpen = true;
       } else if (state.animTarget === 0) {
         state.animTarget = 1;
         shouldAnimateOpen = true;
@@ -3364,7 +3479,7 @@
           pill.style.top = `${lastBoxInfo.localTop - 16}px`;
           frag.appendChild(pill);
         }
-      } else if (sp.type === 'insert' || sp.type === 'suffix') {
+      } else if (sp.type === 'insert' || sp.type === 'suffix' || sp.type === 'join') {
         const slot = sp.slot;
         // If this entire insert slot is ONLY whole missing paragraph(s), let the missing-gap renderer place '+' cleanly!
         if (sp.type === 'insert' && missingGapSlots.has(slot)) {
@@ -3378,13 +3493,29 @@
         let cx = 0, cTop = 0, cH = 16;
         let anchorWord = null;
         let anchorFl = null;
+        let inlineCharText = '';
 
-        if (sp.type === 'suffix' && words[sp.wordStart]) {
+        if (sp.type === 'join' && words[sp.wordStart] && words[sp.wordEnd]) {
+          const lw = words[sp.wordStart];
+          const rw = words[sp.wordEnd];
+          anchorWord = lw;
+          anchorFl = lw.fl;
+          const sameLine = lw.fl === rw.fl;
+          cx = sameLine
+            ? lw.fl.rect.left + (lw.x + lw.w + rw.x) / 2 - 3
+            : lw.fl.rect.left + lw.x + lw.w + 0.5;
+          cTop = lw.fl.rect.top + lw.y - 1;
+          cH = lw.h + 2;
+          inlineCharText = '-';
+        } else if (sp.type === 'suffix' && words[sp.wordStart]) {
           anchorWord = words[sp.wordStart];
           anchorFl = anchorWord.fl;
           cx = anchorFl.rect.left + anchorWord.x + anchorWord.w + 0.5;
           cTop = anchorFl.rect.top + anchorWord.y - 1;
           cH = anchorWord.h + 2;
+          if (sp.insertWords.length === 1 && sp.insertWords[0].length <= 2) {
+            inlineCharText = sp.insertWords[0];
+          }
         } else {
           const firstInsPara = sp.insertTokens?.[0]?.paraIdx;
           const prevPara = slot > 0 && wordTargetIdx[slot - 1] >= 0 ? targetTokens[wordTargetIdx[slot - 1]].paraIdx : -1;
@@ -3428,33 +3559,48 @@
 
         const localCx = toX(cx);
         const localCTop = toY(cTop);
-        const tick = document.createElement('div');
-        tick.className = `dm-ins-tick${isHovered ? ' dm-hovered' : ''}`;
-        tick.style.left = `${localCx}px`;
-        tick.style.top = `${localCTop}px`;
-        tick.style.height = `${Math.max(13, cH)}px`;
+        const isSpanExpanded = activeLayout && activeLayout.key === spanKey;
+        let markEl;
+        if (inlineCharText) {
+          markEl = document.createElement('div');
+          markEl.className = `dm-ins-char${isHovered ? ' dm-hovered' : ''}${isSpanExpanded ? ' dm-expanded' : ''}`;
+          markEl.textContent = inlineCharText;
+          markEl.style.left = `${localCx}px`;
+          markEl.style.top = `${localCTop}px`;
+          markEl.style.height = `${Math.max(14, cH)}px`;
+          markEl.style.fontFamily = anchorWord?.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'inherit';
+          markEl.style.fontSize = `${Math.max(12, Math.round(anchorWord?.fontSize || anchorFl?.line?.fontSize || 15))}px`;
+        } else {
+          markEl = document.createElement('div');
+          markEl.className = `dm-ins-tick${isHovered ? ' dm-hovered' : ''}${isSpanExpanded ? ' dm-expanded' : ''}`;
+          markEl.style.left = `${localCx}px`;
+          markEl.style.top = `${localCTop}px`;
+          markEl.style.height = `${Math.max(13, cH)}px`;
+        }
 
         const rfTick = activeLayout && anchorWord ? activeLayout.reflowedWordMap.get(anchorWord) : null;
         const tickLowerShiftY = getLowerParaShiftY(anchorFl);
         if (rfTick) {
-          state.animBindings.push({ el: tick, dx: rfTick.dstX - rfTick.srcX, dy: rfTick.dstBaseY - rfTick.srcBaseY, mode: 'shift' });
+          state.animBindings.push({ el: markEl, dx: rfTick.dstX - rfTick.srcX, dy: rfTick.dstBaseY - rfTick.srcBaseY, mode: 'shift' });
         } else if (tickLowerShiftY > 0.5) {
-          state.animBindings.push({ el: tick, dx: 0, dy: tickLowerShiftY, mode: 'shift' });
+          state.animBindings.push({ el: markEl, dx: 0, dy: tickLowerShiftY, mode: 'shift' });
         }
-        frag.appendChild(tick);
+        frag.appendChild(markEl);
 
         state.visibleEdits.push({ localLeft: localCx - 5, localTop: localCTop, width: 12, height: cH, kind: 'insert', anchored: isAnchored });
         const tickDx = rfTick ? rfTick.dstX - rfTick.srcX : 0;
         const tickDy = rfTick ? rfTick.dstBaseY - rfTick.srcBaseY : tickLowerShiftY;
-        state.hoverTargets.push({
-          key: spanKey,
-          left: localCx + tickDx - 11,
-          top: localCTop + tickDy - 12,
-          right: localCx + tickDx + 11,
-          bottom: localCTop + tickDy + cH + 4,
-          kind: sp.type,
-          anchored: isAnchored
-        });
+        if (!inlineCharText) {
+          state.hoverTargets.push({
+            key: spanKey,
+            left: localCx + tickDx - 11,
+            top: localCTop + tickDy - 12,
+            right: localCx + tickDx + 11,
+            bottom: localCTop + tickDy + cH + 4,
+            kind: sp.type,
+            anchored: isAnchored
+          });
+        }
 
         if (state.showAllTags && !isHovered) {
           const labelTxt = formatPreviewSnippet(sp.type === 'suffix' ? sp.insertWords : scopeInsertWordsForPreview(sp), 5);
@@ -3897,10 +4043,44 @@
 
     const pageRect = hitLine.rect;
 
-    // If cursor is sitting directly next to an undeleted `replace` phrase (e.g. "My examples for art| are"),
-    // expand the replacement text cleanly right AFTER the red words so the red words stay unmoved for deletion
-    // while you immediately see what replaces them!
+    // If cursor is sitting directly next to an undeleted `replace` phrase (e.g. "both artists and histori|" or "or|"),
+    // expand ONLY that compact replace span cleanly right AFTER the orange words, leaving a clear transparent corridor
+    // over the blinking caret so it is NEVER hidden!
     if (ghost.hasWrongImmediatelyAhead) {
+      const touchingReplaceSpan = (stream.spans || []).find(
+        sp => sp.type === 'replace' && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
+      );
+      if (touchingReplaceSpan && words[touchingReplaceSpan.wordEnd]) {
+        const endW = words[touchingReplaceSpan.wordEnd];
+        const repPara = touchingReplaceSpan.insertTokens?.[0]?.paraIdx ?? ghost.ghostParaIdx;
+        const caretOnSamePage = endW.fl.page.uid === hitLine.page.uid;
+        return {
+          mode: 'touching-replace',
+          paraIdx: repPara,
+          rawLen: 0,
+          caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
+          skipWordIdx: -1,
+          activeTypingWordIdx: -1,
+          expansionReq: {
+            key: `cursor-rep:${touchingReplaceSpan.wordEnd}`,
+            source: 'cursor-replace',
+            kind: 'replace',
+            paraIdx: repPara,
+            page: endW.fl.page,
+            canvasEl: endW.fl.canvasEl,
+            pageRect: endW.fl.rect,
+            anchorWordIdx: touchingReplaceSpan.wordEnd,
+            insertLine: endW.fl,
+            insertStartX: endW.x + endW.w,
+            expandedText: touchingReplaceSpan.insertWords.join(' '),
+            noLeadingSpace: false,
+            highlightFirstWord: false,
+            caretLocalX: caretOnSamePage ? (cRect.left - endW.fl.rect.left) : null,
+            caretLocalTop: caretOnSamePage ? (cRect.top - endW.fl.rect.top) : null,
+            caretLocalH: caretOnSamePage ? cRect.height : null
+          }
+        };
+      }
       if (
         splitWordIdx < 0 &&
         ghost.replaceEndWordIdx >= 0 &&
@@ -3909,11 +4089,12 @@
         words[ghost.replaceEndWordIdx]
       ) {
         const endW = words[ghost.replaceEndWordIdx];
+        const caretOnSamePage = endW.fl.page.uid === hitLine.page.uid;
         return {
           mode: 'touching-replace',
           paraIdx: ghost.ghostParaIdx,
           rawLen: 0,
-          caretPos: { left: cRect.left, top: cRect.top },
+          caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
           skipWordIdx: -1,
           activeTypingWordIdx: -1,
           expansionReq: {
@@ -3929,7 +4110,10 @@
             insertStartX: endW.x + endW.w,
             expandedText: ghost.rawGhostWords.join(' '),
             noLeadingSpace: false,
-            highlightFirstWord: false
+            highlightFirstWord: false,
+            caretLocalX: caretOnSamePage ? (cRect.left - endW.fl.rect.left) : null,
+            caretLocalTop: caretOnSamePage ? (cRect.top - endW.fl.rect.top) : null,
+            caretLocalH: caretOnSamePage ? cRect.height : null
           }
         };
       }
@@ -3938,6 +4122,7 @@
 
     // Build real in-canvas reflow expansion descriptor anchored directly to the blinking caret!
     const caretLocalX = cRect.left - pageRect.left;
+    const caretLocalTop = cRect.top - pageRect.top;
     const anchorWordIdx = splitWordIdx >= 0 ? splitWordIdx : Math.max(-1, cursorSlot - 1);
     let splitRightSlice = null;
     if (splitWordIdx >= 0 && words[splitWordIdx]) {
@@ -3981,7 +4166,10 @@
         expandedText: ghost.ghostText,
         noLeadingSpace: true,
         highlightFirstWord: true,
-        splitRightSlice
+        splitRightSlice,
+        caretLocalX,
+        caretLocalTop,
+        caretLocalH: cRect.height
       }
     };
   }
@@ -4111,11 +4299,14 @@
   }
 
   function rebuildFullBlueprint() {
+    invalidateStreamCache();
     state.liveParaOverrides.clear();
     const src = state.modelText || extractModelChunkFallback();
     if (!src || !state.targetText) return;
     state.modelText = src;
-    state.fullBlueprint = Engine.buildFullDocBlueprint(src, state.targetText);
+    state.fullBlueprint = Engine.buildFullDocBlueprint(src, state.targetText, {
+      semanticLenient: state.semanticLenient
+    });
     const { moves, stats } = state.fullBlueprint;
     $fill.style.width = `${stats.builtPct}%`;
     $pct.textContent = `${stats.builtPct}%`;
@@ -4622,10 +4813,32 @@
     $hintsBtn.classList.toggle('active', state.showAllTags);
     renderLiveEdit();
   });
+  function setSemanticLenient(enabled, persist = true) {
+    const next = Boolean(enabled);
+    state.semanticLenient = next;
+    invalidateStreamCache();
+    if ($flexBtn) {
+      $flexBtn.classList.toggle('active', next);
+      $flexBtn.title = next
+        ? 'Semantic leniency ON — allow synonyms like fields ≈ dimensions (Alt+L)'
+        : 'Semantic leniency OFF — exact word matching (Alt+L)';
+    }
+    if (persist) {
+      Storage.set(STORAGE_KEY_SEMANTIC, next);
+    }
+    rebuildFullBlueprint();
+    if (!state.isHidden) renderCurrentMode();
+  }
+
   $paceBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
   $paceBtn.addEventListener('click', () => {
     setPaceEnabled(!state.pace.enabled);
     showToast(state.pace.enabled ? 'Reflective pacing on (Natural)' : 'Reflective pacing off');
+  });
+  $flexBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
+  $flexBtn.addEventListener('click', () => {
+    setSemanticLenient(!state.semanticLenient);
+    showToast(state.semanticLenient ? 'Semantic leniency on (Flex)' : 'Exact wording mode');
   });
   $rereadSkip.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -4664,6 +4877,10 @@
     } else if (k === 'p') {
       setPaceEnabled(!state.pace.enabled);
       showToast(state.pace.enabled ? 'Reflective pacing on (Natural)' : 'Reflective pacing off');
+      e.preventDefault();
+    } else if (k === 'l') {
+      setSemanticLenient(!state.semanticLenient);
+      showToast(state.semanticLenient ? 'Semantic leniency on (Flex)' : 'Exact wording mode');
       e.preventDefault();
     } else if (e.code === 'Space' || k === ' ') {
       if (skipActivePaceBeat()) e.preventDefault();
@@ -4735,6 +4952,18 @@
   let observedCaretEl = null;
   let observedCursorWrapper = null;
   let caretObserver = null;
+  let lastObservedCaretPosKey = '';
+  function onCaretMutation() {
+    if (state.isHidden || state.viewMode !== 'live') return;
+    const el = observedCaretEl || document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') || document.querySelector('.kix-cursor-caret');
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    // Ignore 500ms opacity blink toggles when the caret has NOT moved at all!
+    const posKey = `${Math.round(r.left)}:${Math.round(r.top)}:${Math.round(r.height)}`;
+    if (posKey === lastObservedCaretPosKey) return;
+    lastObservedCaretPosKey = posKey;
+    scheduleRender();
+  }
   function bindCaretObserver() {
     const caretEl = document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') || document.querySelector('.kix-cursor-caret');
     const cursorWrapper = (caretEl && caretEl.closest('.kix-cursor')) || document.querySelector('.kix-cursor');
@@ -4742,7 +4971,7 @@
       if (caretObserver) caretObserver.disconnect();
       observedCaretEl = caretEl;
       observedCursorWrapper = cursorWrapper;
-      caretObserver = new MutationObserver(scheduleCursorMoveRender);
+      caretObserver = new MutationObserver(onCaretMutation);
       if (cursorWrapper) caretObserver.observe(cursorWrapper, { attributes: true, attributeFilter: ['style', 'class'] });
       if (caretEl && caretEl !== cursorWrapper) caretObserver.observe(caretEl, { attributes: true, attributeFilter: ['style', 'class'] });
     }
@@ -4810,13 +5039,14 @@
       errors: data.errors ?? data.diag?.errors
     };
     state.pages = data.pages || [];
+    invalidateStreamCache();
     if (data.modelText && !state.modelText) {
       state.modelText = data.modelText;
       rebuildFullBlueprint();
     } else if (!state.fullBlueprint) {
       rebuildFullBlueprint();
     }
-    renderCurrentMode();
+    scheduleRender();
   }
 
   document.addEventListener('docmatica:snapshot', (ev) => {
@@ -4873,12 +5103,16 @@
 
   (async function boot() {
     bindToolsMenuObserver();
-    const [savedBp, savedHidden, savedPace] = await Promise.all([
+    const [savedBp, savedHidden, savedPace, savedSemantic] = await Promise.all([
       Storage.get(STORAGE_KEY_BP),
       Storage.get(STORAGE_KEY_HIDDEN),
-      Storage.get(STORAGE_KEY_PACE)
+      Storage.get(STORAGE_KEY_PACE),
+      Storage.get(STORAGE_KEY_SEMANTIC)
     ]);
     if (savedBp) state.targetText = savedBp;
+    if (typeof savedSemantic === 'boolean') {
+      setSemanticLenient(savedSemantic, false);
+    }
     if (typeof savedPace === 'boolean') {
       setPaceEnabled(savedPace, false);
     } else {

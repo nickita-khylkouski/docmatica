@@ -15,11 +15,13 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 - **Real In-Canvas Reflow Expansion (Hover & Live Typing):**
   - **Hover over any replace (`›`), insert/suffix (`+`), or missing-paragraph gap** — or place your blinking cursor to type — and the target text **expands directly inside Google Docs’ canvas**, smoothly pushing following words onto wrapped lines (preserving native Google Docs italics, bold, kerning, and comment highlights via Retina canvas blitting) and shifting lower paragraphs, badges, and edit markers in 60fps lockstep.
   - **Click-safe by design:** expansions always open *after* the hovered anchor and collapse immediately on `mousedown` or drag-selection so clicks always land on real Google Docs coordinates.
-- **Clutter-Free Edit Grammar:**
-  - **Pure deletes** show red strikethrough (with a subtle hover `Delete` pill).
-  - **Replacements** show red strikethrough + dotted blue underline + blue `›` pip (so replacements are visually distinct from deletes, and clicking next to a replacement immediately shows what replaces it).
-  - **Insertions, punctuation/inflection suffixes, and missing paragraphs** show crisp blue `+` ticks (missing commas/plurals like `experiences` → `experiences,` no longer strike out the whole word).
+- **Traffic-Light Edit Grammar & Compound Decomposition:**
+  - **Pure deletes** show **red** strikethrough (with a subtle hover `Delete` pill).
+  - **Replacements** show **orange** highlight + orange strikethrough + dotted orange underline + orange `›` pip (and warm orange in-canvas replacement previews, with a transparent corridor so your blinking cursor is never hidden).
+  - **Additions** show **green** `+` ticks for phrases & missing paragraphs, and direct inline **green** `-` / `,` glyphs for missing hyphens (`thought provoking` → `thought-provoking`) and trailing punctuation (`imagery` → `imagery,`).
   - **Already-matched paragraphs stay completely clean** — progress badges (`%`, `0%`, `− Del`) only appear on paragraphs that still have edits.
+- **Semantic Leniency (`Flex` / `Alt+L`):**
+  - Toggle **Flex** in the toolbar to allow natural local synonyms (e.g. `fields` ≈ `dimensions`, `shows` ≈ `demonstrates`, `however` ≈ `yet`) without red/orange flagging; toggle off anytime for strict word-for-word matching.
 - **Reflective Pacing & Thinking Beats (`Pace` / `Alt+P`):**
   - **Clause-by-clause reveal + inline thinking ring:** Unfolds one natural phrase or clause (~4–8 words) at a time with a subtle `···` horizon cue, then displays a quiet inline circular countdown ring (`Think · 4s` / `Pause · 5s`, varied Natural cadence) beside your cursor between phrases and sentences (click the ring or press `Alt+Space` anytime to continue early).
   - **Paragraph reread checkpoint:** After completing a paragraph, surfaces a calm top-center review pill (`Reread Para N · check flow · 11s · Skip`) so you can skim and check flow before advancing.
@@ -68,6 +70,7 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 | `Alt + V` | Cycle **Edit** → **Preview** → **Off** |
 | `Alt + N` | Jump to the next unfinished edit |
 | `Alt + P` | Toggle **Reflective Pacing** on / off |
+| `Alt + L` | Toggle **Semantic Leniency (`Flex`)** on / off |
 | `Alt + Space` | Skip an active thinking pause or reread beat early |
 
 ---

@@ -17,8 +17,9 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.1.0';
-  if (window.__DOCMATICA_HOOK_V31__) return;
+  const HOOK_VERSION = '3.3.0';
+  if (window.__DOCMATICA_HOOK_V33__) return;
+  window.__DOCMATICA_HOOK_V33__ = true;
   window.__DOCMATICA_HOOK_V31__ = true;
   window.__DOCMATICA_HOOK_INSTALLED__ = true;
 
@@ -46,10 +47,29 @@
 
   const canvasWordsMap = new WeakMap();
   const canvasTileTopPx = new WeakMap();
+  const canvasVersionMap = new WeakMap();
+  const canvasLinesCache = new WeakMap();
   const ctxStateMap = new WeakMap();
   const canvasToCtxMap = new WeakMap();
   const path2DBoundsMap = new WeakMap();
+  const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+  const wordWidthCache = new Map();
   let nextCanvasUid = 1;
+
+  function bumpCanvasVersion(c) {
+    if (!c) return;
+    canvasVersionMap.set(c, (canvasVersionMap.get(c) || 0) + 1);
+  }
+
+  function measureWordFast(ctx, fontStr, str) {
+    const key = fontStr + '\0' + str;
+    let w = wordWidthCache.get(key);
+    if (w !== undefined) return w;
+    w = ctx.measureText(str).width;
+    if (wordWidthCache.size > 8000) wordWidthCache.clear();
+    wordWidthCache.set(key, w);
+    return w;
+  }
 
   function isDocmaticaInternalCanvas(c) {
     try {
@@ -199,6 +219,7 @@
     if (prevTop !== undefined && prevTop !== null && curTop !== null) {
       if (Math.abs(curTop - prevTop) >= 400) {
         canvasWordsMap.set(canvas, []);
+        bumpCanvasVersion(canvas);
       }
     }
     if (curTop !== null) {
@@ -262,7 +283,7 @@
     );
   }
 
-  let publishMicrotaskQueued = false;
+  let publishRafQueued = false;
   let publishFallbackTimer = null;
   function schedulePublish(delayMs = 0) {
     if (delayMs > 0) {
@@ -273,13 +294,18 @@
       }, delayMs);
       return;
     }
-    // Publish on microtask (0ms, same frame right after Google Docs finishes its synchronous paint pass!)
-    if (publishMicrotaskQueued) return;
-    publishMicrotaskQueued = true;
-    Promise.resolve().then(() => {
-      publishMicrotaskQueued = false;
+    // Coalesce burst fillText/clearRect calls to 1 snapshot per vsync frame (zero mid-frame thrashing!)
+    if (publishRafQueued) return;
+    publishRafQueued = true;
+    const flush = () => {
+      publishRafQueued = false;
       publishSnapshot();
-    });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(flush);
+    } else {
+      Promise.resolve().then(flush);
+    }
   }
 
   // Wipe tracked runs whenever canvas backing bitmap is genuinely resized/reset via width/height setter
@@ -295,6 +321,7 @@
             try {
               if (!isDocmaticaInternalCanvas(this)) {
                 canvasWordsMap.set(this, []);
+                bumpCanvasVersion(this);
                 const ctx = canvasToCtxMap.get(this);
                 if (ctx) ctxStateMap.delete(ctx);
               }
@@ -324,15 +351,16 @@
     }
 
     // Exact geometric overlap against the post-clip clear rect (never wipes untouched lines above!)
-    canvasWordsMap.set(
-      c,
-      runs.filter(r => {
-        const ovX = Math.min(r.rawX + r.rawW, effective.right) - Math.max(r.rawX, effective.left);
-        const ovY = Math.min(r.rawY + r.rawH, effective.bottom) - Math.max(r.rawY, effective.top);
-        if (ovX <= 0 || ovY <= 0) return true;
-        return !(ovY >= r.rawH * 0.35 && ovX >= r.rawW * 0.25);
-      })
-    );
+    const filtered = runs.filter(r => {
+      const ovX = Math.min(r.rawX + r.rawW, effective.right) - Math.max(r.rawX, effective.left);
+      const ovY = Math.min(r.rawY + r.rawH, effective.bottom) - Math.max(r.rawY, effective.top);
+      if (ovX <= 0 || ovY <= 0) return true;
+      return !(ovY >= r.rawH * 0.35 && ovX >= r.rawW * 0.25);
+    });
+    if (filtered.length !== runs.length) {
+      canvasWordsMap.set(c, filtered);
+      bumpCanvasVersion(c);
+    }
   }
 
   function safePatch(proto, prop, wrap) {
@@ -567,15 +595,16 @@
 
           // Strip invisible Unicode bidi control characters (\u202D LRO, \u202C PDF, zero-width spaces)
           // that Google Docs wraps around EVERY fillText() line!
-          const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
           const tokenRe = /\S+/g;
           let tm;
+          let addedAny = false;
           while ((tm = tokenRe.exec(str)) !== null) {
             const rawToken = tm[0];
             const word = rawToken.replace(BIDI_RE, '');
             if (!word) continue;
-            const prefixW = tm.index > 0 ? this.measureText(str.slice(0, tm.index)).width * widthCompression : 0;
-            const wordW = this.measureText(word).width * widthCompression;
+            const isExactSingle = tm.index === 0 && rawToken.length === str.length && word.length === rawToken.length;
+            const prefixW = tm.index > 0 ? measureWordFast(this, fontStr, str.slice(0, tm.index)) * widthCompression : 0;
+            const wordW = isExactSingle ? fullMetrics.width * widthCompression : measureWordFast(this, fontStr, word) * widthCompression;
             const rawX = baseRawX + prefixW * scaleX;
             const rawW = Math.max(2, wordW * scaleX);
 
@@ -619,7 +648,9 @@
               rawH,
               fontSize: fontSize * scaleY
             });
+            addedAny = true;
           }
+          if (addedAny) bumpCanvasVersion(c);
 
           if (c.classList && c.classList.contains('kix-canvas-tile-content')) {
             schedulePublish();
@@ -695,6 +726,7 @@
               });
             }
             canvasWordsMap.set(dst, dstRuns);
+            bumpCanvasVersion(dst);
             if (dst.classList && dst.classList.contains('kix-canvas-tile-content')) schedulePublish();
           }
         }
@@ -763,117 +795,131 @@
       if (!rect || rect.width < 10 || rect.height < 10) continue;
 
       const runs = ensureFreshCanvas(canvas);
-      const scaleX = canvas.width ? rect.width / canvas.width : 1;
-      const scaleY = canvas.height ? rect.height / canvas.height : 1;
+      const ver = canvasVersionMap.get(canvas) || 0;
+      const rw = Math.round(rect.width * 2);
+      const rh = Math.round(rect.height * 2);
+      const cached = canvasLinesCache.get(canvas);
+      let lines;
+      let linePitch;
 
-      const cssRuns = [];
-      for (const r of runs) {
-        if (!r.text) continue;
-        const x = r.rawX * scaleX;
-        const y = r.rawY * scaleY;
-        const w = Math.max(1, r.rawW * scaleX);
-        const h = Math.max(8, r.rawH * scaleY);
-        const baseY = r.rawBaseY * scaleY;
-        if (x < -20 || y < -20 || x > rect.width + 20 || y > rect.height + 20) continue;
-        const cssFontSize = r.fontSize * scaleY;
-        cssRuns.push({
-          text: r.text,
-          font: normalizeCssFont(r.font, cssFontSize),
-          fontSize: cssFontSize,
-          x,
-          y,
-          w,
-          h,
-          baseY
-        });
-      }
+      if (cached && cached.ver === ver && cached.rw === rw && cached.rh === rh && cached.cw === canvas.width && cached.ch === canvas.height) {
+        lines = cached.lines;
+        linePitch = cached.linePitch;
+      } else {
+        const scaleX = canvas.width ? rect.width / canvas.width : 1;
+        const scaleY = canvas.height ? rect.height / canvas.height : 1;
 
-      const dedup = [];
-      const seen = new Set();
-      for (let i = cssRuns.length - 1; i >= 0; i--) {
-        const r = cssRuns[i];
-        const key = `${Math.round(r.x / 1.5)}:${Math.round(r.baseY / 1.5)}:${r.text}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        dedup.push(r);
-      }
-      dedup.reverse();
+        const cssRuns = [];
+        for (const r of runs) {
+          if (!r.text) continue;
+          const x = r.rawX * scaleX;
+          const y = r.rawY * scaleY;
+          const w = Math.max(1, r.rawW * scaleX);
+          const h = Math.max(8, r.rawH * scaleY);
+          const baseY = r.rawBaseY * scaleY;
+          if (x < -20 || y < -20 || x > rect.width + 20 || y > rect.height + 20) continue;
+          const cssFontSize = r.fontSize * scaleY;
+          cssRuns.push({
+            text: r.text,
+            font: normalizeCssFont(r.font, cssFontSize),
+            fontSize: cssFontSize,
+            x,
+            y,
+            w,
+            h,
+            baseY
+          });
+        }
 
-      dedup.sort((a, b) => a.baseY - b.baseY || a.x - b.x);
-      const clusters = [];
-      for (const r of dedup) {
-        let cl = null;
-        for (let ci = clusters.length - 1; ci >= Math.max(0, clusters.length - 6); ci--) {
-          if (Math.abs(clusters[ci].baseY - r.baseY) <= Math.max(5, r.h * 0.45)) {
-            cl = clusters[ci];
-            break;
+        const dedup = [];
+        const seen = new Set();
+        for (let i = cssRuns.length - 1; i >= 0; i--) {
+          const r = cssRuns[i];
+          const key = `${Math.round(r.x / 1.5)}:${Math.round(r.baseY / 1.5)}:${r.text}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          dedup.push(r);
+        }
+        dedup.reverse();
+
+        dedup.sort((a, b) => a.baseY - b.baseY || a.x - b.x);
+        const clusters = [];
+        for (const r of dedup) {
+          let cl = null;
+          for (let ci = clusters.length - 1; ci >= Math.max(0, clusters.length - 6); ci--) {
+            if (Math.abs(clusters[ci].baseY - r.baseY) <= Math.max(5, r.h * 0.45)) {
+              cl = clusters[ci];
+              break;
+            }
+          }
+          if (!cl) {
+            cl = { baseY: r.baseY, runs: [] };
+            clusters.push(cl);
+          }
+          cl.runs.push(r);
+        }
+
+        lines = clusters.map(cl => {
+          cl.runs.sort((a, b) => a.x - b.x);
+          const words = [];
+          for (const r of cl.runs) {
+            const prev = words[words.length - 1];
+            const gap = prev ? r.x - (prev.x + prev.w) : Infinity;
+            const stitchThresh = Math.min(2.0, Math.max(1.2, (r.fontSize || 15) * 0.11));
+            if (prev && gap <= stitchThresh) {
+              prev.text += r.text;
+              const right = Math.max(prev.x + prev.w, r.x + r.w);
+              const bottom = Math.max(prev.y + prev.h, r.y + r.h);
+              prev.x = Math.min(prev.x, r.x);
+              prev.y = Math.min(prev.y, r.y);
+              prev.w = right - prev.x;
+              prev.h = bottom - prev.y;
+            } else {
+              words.push({
+                text: r.text,
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                baseY: r.baseY,
+                font: r.font,
+                fontSize: r.fontSize
+              });
+            }
+          }
+          const minX = Math.min(...words.map(w => w.x));
+          const minY = Math.min(...words.map(w => w.y));
+          const maxR = Math.max(...words.map(w => w.x + w.w));
+          const maxB = Math.max(...words.map(w => w.y + w.h));
+          const domFont = pickDominantFont(cl.runs);
+          const domFontSize = parseFontSize(domFont) || cl.runs[0]?.fontSize || 15;
+          return {
+            text: words.map(w => w.text).join(' '),
+            font: domFont,
+            fontSize: domFontSize,
+            x: minX,
+            y: minY,
+            w: maxR - minX,
+            h: maxB - minY,
+            baseY: cl.baseY,
+            words
+          };
+        }).filter(l => l.words.length > 0);
+
+        linePitch = 28;
+        if (lines.length >= 2) {
+          const gaps = [];
+          for (let i = 1; i < lines.length; i++) {
+            const g = lines[i].baseY - lines[i - 1].baseY;
+            if (g > 12 && g < 60) gaps.push(g);
+          }
+          if (gaps.length) {
+            gaps.sort((a, b) => a - b);
+            linePitch = gaps[Math.floor(gaps.length / 2)];
           }
         }
-        if (!cl) {
-          cl = { baseY: r.baseY, runs: [] };
-          clusters.push(cl);
-        }
-        cl.runs.push(r);
-      }
 
-      const lines = clusters.map(cl => {
-        cl.runs.sort((a, b) => a.x - b.x);
-        const words = [];
-        for (const r of cl.runs) {
-          const prev = words[words.length - 1];
-          const gap = prev ? r.x - (prev.x + prev.w) : Infinity;
-          const stitchThresh = Math.min(2.0, Math.max(1.2, (r.fontSize || 15) * 0.11));
-          if (prev && gap <= stitchThresh) {
-            prev.text += r.text;
-            const right = Math.max(prev.x + prev.w, r.x + r.w);
-            const bottom = Math.max(prev.y + prev.h, r.y + r.h);
-            prev.x = Math.min(prev.x, r.x);
-            prev.y = Math.min(prev.y, r.y);
-            prev.w = right - prev.x;
-            prev.h = bottom - prev.y;
-          } else {
-            words.push({
-              text: r.text,
-              x: r.x,
-              y: r.y,
-              w: r.w,
-              h: r.h,
-              baseY: r.baseY,
-              font: r.font,
-              fontSize: r.fontSize
-            });
-          }
-        }
-        const minX = Math.min(...words.map(w => w.x));
-        const minY = Math.min(...words.map(w => w.y));
-        const maxR = Math.max(...words.map(w => w.x + w.w));
-        const maxB = Math.max(...words.map(w => w.y + w.h));
-        const domFont = pickDominantFont(cl.runs);
-        const domFontSize = parseFontSize(domFont) || cl.runs[0]?.fontSize || 15;
-        return {
-          text: words.map(w => w.text).join(' '),
-          font: domFont,
-          fontSize: domFontSize,
-          x: minX,
-          y: minY,
-          w: maxR - minX,
-          h: maxB - minY,
-          baseY: cl.baseY,
-          words
-        };
-      }).filter(l => l.words.length > 0);
-
-      let linePitch = 28;
-      if (lines.length >= 2) {
-        const gaps = [];
-        for (let i = 1; i < lines.length; i++) {
-          const g = lines[i].baseY - lines[i - 1].baseY;
-          if (g > 12 && g < 60) gaps.push(g);
-        }
-        if (gaps.length) {
-          gaps.sort((a, b) => a - b);
-          linePitch = gaps[Math.floor(gaps.length / 2)];
-        }
+        canvasLinesCache.set(canvas, { ver, rw, rh, cw: canvas.width, ch: canvas.height, lines, linePitch });
       }
 
       if (!canvas.dataset.docmaticaUid) {
@@ -932,18 +978,22 @@
     }, 220);
   }
 
+  let modelTextSent = false;
+
   function emitToOverlay(payload) {
+    // Fast single-channel CustomEvent IPC (avoids redundant structured-clone via postMessage every frame)
     try {
       document.dispatchEvent(new CustomEvent('docmatica:snapshot', {
         detail: JSON.stringify(payload)
       }));
-    } catch (_) {}
-    try {
-      window.postMessage(payload, '*');
-    } catch (_) {}
+    } catch (_) {
+      try {
+        window.postMessage(payload, '*');
+      } catch (_) {}
+    }
   }
 
-  function publishSnapshot() {
+  function publishSnapshot(includeModel = false) {
     markHookDom('data-docmatica-hook', HOOK_VERSION);
     let pages = [];
     let canvasCount = 0;
@@ -961,6 +1011,9 @@
       recordErr('buildPages', err);
     }
 
+    const sendModel = Boolean(cachedInitialModelText && (includeModel || !modelTextSent));
+    if (sendModel) modelTextSent = true;
+
     emitToOverlay({
       __docmatica: true,
       type: 'DOCMATICA_CANVAS_SNAPSHOT',
@@ -970,7 +1023,7 @@
       patchedFillText,
       errors: hookErrors.slice(0, 5),
       canvasCount,
-      modelText: cachedInitialModelText,
+      modelText: sendModel ? cachedInitialModelText : '',
       pages,
       diag: {
         hookVersion: HOOK_VERSION,
@@ -986,7 +1039,7 @@
 
   function handleCommand(data) {
     if (!data || !data.__docmatica) return;
-    if (data.type === 'DOCMATICA_REQUEST_SNAPSHOT') publishSnapshot();
+    if (data.type === 'DOCMATICA_REQUEST_SNAPSHOT') publishSnapshot(true);
     else if (data.type === 'DOCMATICA_FORCE_REPAINT') forceCanvasRepaint();
   }
 

@@ -130,6 +130,167 @@
     };
   }
 
+  // =========================================================================
+  // SEMANTIC LENIENCY (O(1) local synonym & near-synonym equivalence groups)
+  // Lets writers substitute natural synonyms (e.g. "fields" <-> "dimensions",
+  // "shows" <-> "demonstrates", "however" <-> "yet") without red-flagging!
+  // =========================================================================
+  const SEMANTIC_GROUPS = [
+    ['dimension', 'field', 'aspect', 'facet', 'area', 'domain', 'realm', 'sphere', 'angle', 'lens', 'scope', 'way', 'context', 'discipline'],
+    ['appreciation', 'understanding', 'grasp', 'insight', 'awareness', 'comprehension', 'recognition', 'sense', 'view', 'perspective', 'perception'],
+    ['knower', 'person', 'people', 'individual', 'viewer', 'audience', 'reader', 'observer', 'human', 'someone', 'citizen', 'participant'],
+    ['show', 'demonstrate', 'convey', 'reveal', 'illustrate', 'highlight', 'display', 'express', 'depict', 'portray', 'represent', 'communicate', 'capture', 'reflect', 'present', 'showcase', 'prove', 'indicate', 'suggest', 'imply', 'exhibit', 'evince'],
+    ['important', 'significant', 'meaningful', 'valuable', 'crucial', 'vital', 'key', 'central', 'major', 'essential', 'primary', 'core', 'profound', 'notable', 'critical'],
+    ['importance', 'significance', 'value', 'worth', 'meaning', 'weight', 'impact', 'relevance', 'merit'],
+    ['evidence', 'proof', 'record', 'account', 'source', 'document', 'archive', 'documentation', 'testimony', 'artifact', 'material', 'fact', 'detail', 'data'],
+    ['accurate', 'factual', 'verifiable', 'authentic', 'genuine', 'real', 'true', 'truthful', 'objective', 'corroborated', 'reliable', 'concrete', 'firsthand', 'primary', 'exact'],
+    ['accuracy', 'truth', 'veracity', 'authenticity', 'factuality', 'reliability', 'precision', 'validity'],
+    ['emotion', 'feeling', 'empathy', 'sentiment', 'passion', 'mood', 'tone', 'resonance', 'affect'],
+    ['emotional', 'affective', 'empathetic', 'felt', 'personal', 'subjective', 'visceral', 'moving', 'expressive', 'heartfelt'],
+    ['suffering', 'pain', 'trauma', 'sorrow', 'grief', 'anguish', 'hardship', 'misery', 'distress', 'agony', 'fear', 'terror', 'horror'],
+    ['create', 'make', 'produce', 'craft', 'build', 'form', 'shape', 'construct', 'compose', 'design', 'develop', 'generate', 'evoke', 'spark', 'elicit', 'foster'],
+    ['limit', 'limitation', 'barrier', 'obstacle', 'hindrance', 'constraint', 'restriction', 'flaw', 'drawback', 'weakness', 'challenge', 'difficulty', 'problem', 'issue', 'hurdle'],
+    ['cloud', 'obscure', 'blur', 'distort', 'alter', 'bias', 'skew', 'manipulate', 'twist', 'warp', 'hide', 'mask', 'conceal', 'complicate', 'muddy'],
+    ['accessible', 'approachable', 'digestible', 'relatable', 'understandable', 'clear', 'graspable', 'palatable', 'readable'],
+    ['soften', 'ease', 'reduce', 'lessen', 'diminish', 'cushion', 'mitigate', 'temper', 'simplify', 'lighten'],
+    ['tragic', 'horrific', 'terrible', 'devastating', 'brutal', 'harsh', 'grim', 'painful', 'severe', 'harrowing', 'dark', 'awful', 'dreadful', 'atrocious'],
+    ['use', 'utilize', 'employ', 'apply', 'leverage', 'draw', 'rely'],
+    ['rely', 'depend', 'hinge', 'rest', 'count'],
+    ['however', 'yet', 'still', 'nevertheless', 'nonetheless', 'although', 'though', 'whereas', 'while'],
+    ['alternatively', 'conversely', 'instead', 'rather', 'contrastingly', 'meanwhile'],
+    ['additionally', 'furthermore', 'moreover', 'also', 'besides', 'plus', 'likewise', 'similarly'],
+    ['therefore', 'thus', 'hence', 'consequently', 'ultimately', 'overall', 'finally', 'accordingly'],
+    ['different', 'distinct', 'varied', 'diverse', 'separate', 'unique', 'particular', 'specific', 'divergent'],
+    ['similar', 'alike', 'comparable', 'shared', 'common', 'parallel', 'akin', 'related'],
+    ['work', 'piece', 'artwork', 'painting', 'novel', 'book', 'text', 'film', 'media', 'installation', 'memorial', 'literature', 'story', 'narrative', 'creation'],
+    ['artist', 'creator', 'painter', 'writer', 'author', 'novelist', 'poet', 'filmmaker', 'sculptor', 'composer'],
+    ['historian', 'scholar', 'researcher', 'archivist', 'chronicler', 'investigator'],
+    ['massive', 'huge', 'vast', 'immense', 'enormous', 'large', 'great', 'extensive', 'broad', 'wide', 'grand', 'monumental'],
+    ['small', 'minor', 'brief', 'slight', 'subtle', 'narrow', 'scarce', 'limited', 'rare', 'modest', 'little'],
+    ['powerful', 'strong', 'compelling', 'impactful', 'moving', 'vivid', 'striking', 'haunting', 'intense', 'raw', 'potent', 'forceful'],
+    ['always', 'unconditionally', 'universally', 'completely', 'entirely', 'fully', 'totally', 'constantly'],
+    ['often', 'frequently', 'typically', 'usually', 'generally', 'mainly', 'primarily', 'largely', 'mostly', 'commonly', 'normally'],
+    ['help', 'aid', 'assist', 'allow', 'enable', 'let', 'permit', 'support', 'encourage', 'guide', 'facilitate'],
+    ['focus', 'center', 'concentrate', 'emphasize', 'stress', 'ground', 'anchor', 'root', 'highlight'],
+    ['preserve', 'protect', 'retain', 'maintain', 'keep', 'save', 'safeguard', 'document', 'store', 'record'],
+    ['ignore', 'disregard', 'overlook', 'neglect', 'omit', 'erase', 'silence', 'dismiss'],
+    ['connect', 'link', 'relate', 'tie', 'bind', 'bridge', 'associate', 'engage', 'resonate'],
+    ['argue', 'claim', 'contend', 'assert', 'state', 'suggest', 'propose', 'maintain', 'note', 'observe', 'affirm', 'insist'],
+    ['think', 'believe', 'consider', 'regard', 'assume', 'suppose', 'feel', 'view', 'perceive'],
+    ['event', 'incident', 'occurrence', 'moment', 'episode', 'atrocity', 'tragedy', 'conflict', 'experience'],
+    ['experience', 'life', 'reality', 'existence', 'struggle', 'survival', 'living'],
+    ['cause', 'reason', 'motive', 'origin', 'root', 'purpose', 'goal', 'aim', 'intent'],
+    ['better', 'superior', 'stronger', 'greater', 'fuller', 'richer', 'deeper', 'finer'],
+    ['worse', 'weaker', 'poorer', 'lesser', 'inferior'],
+    ['give', 'provide', 'offer', 'deliver', 'grant', 'supply', 'bring', 'lend', 'yield', 'afford', 'impart'],
+    ['gain', 'get', 'obtain', 'acquire', 'achieve', 'attain', 'receive', 'derive', 'find'],
+    ['know', 'learn', 'understand', 'grasp', 'recognize', 'realize', 'comprehend', 'discover', 'identify', 'discern'],
+    ['look', 'see', 'view', 'observe', 'watch', 'notice', 'witness', 'examine', 'study', 'explore', 'inspect'],
+    ['word', 'term', 'phrase', 'concept', 'idea', 'notion', 'theme', 'symbol'],
+    ['choice', 'decision', 'selection', 'judgment', 'curation', 'option'],
+    ['interpretation', 'perspective', 'viewpoint', 'reading', 'framing', 'portrayal', 'representation', 'depiction'],
+    ['change', 'shift', 'transform', 'evolve', 'modify', 'vary', 'adapt', 'adjust'],
+    ['grow', 'increase', 'expand', 'rise', 'boost', 'enhance', 'strengthen', 'deepen', 'amplify'],
+    ['start', 'begin', 'initiate', 'launch', 'open', 'commence', 'establish', 'found'],
+    ['end', 'finish', 'conclude', 'close', 'complete', 'terminate', 'culminate'],
+    ['fast', 'quick', 'rapid', 'swift', 'prompt', 'immediate', 'sudden'],
+    ['slow', 'gradual', 'steady', 'measured', 'careful', 'deliberate'],
+    ['clear', 'obvious', 'evident', 'apparent', 'plain', 'explicit', 'distinct', 'unmistakable'],
+    ['ambiguous', 'vague', 'unclear', 'uncertain', 'obscure', 'cryptic', 'abstract', 'elusive', 'open'],
+    ['ordinary', 'everyday', 'common', 'regular', 'normal', 'typical', 'average', 'daily'],
+    ['special', 'unique', 'distinctive', 'extraordinary', 'remarkable', 'exceptional', 'singular'],
+    ['force', 'compel', 'push', 'drive', 'pressure', 'require', 'constrain', 'bind'],
+    ['free', 'freedom', 'liberty', 'autonomy', 'flexibility', 'leeway', 'latitude'],
+    ['storytelling', 'narration', 'narrative', 'prose', 'writing', 'fiction', 'craft'],
+    ['memory', 'remembrance', 'recollection', 'legacy', 'history', 'past'],
+    ['culture', 'cultural', 'society', 'social', 'community', 'collective', 'public', 'shared'],
+    ['combine', 'blend', 'merge', 'unite', 'integrate', 'pair', 'fuse', 'weave', 'synthesize'],
+    ['contradict', 'conflict', 'oppose', 'challenge', 'undermine', 'counter', 'refute', 'dispute'],
+    ['confirm', 'corroborate', 'verify', 'validate', 'support', 'back', 'substantiate', 'prove'],
+    ['lack', 'absence', 'shortage', 'void', 'emptiness', 'scarcity', 'deficit'],
+    ['presence', 'existence', 'appearance', 'inclusion', 'availability'],
+    ['imagery', 'visual', 'symbolism', 'metaphor', 'iconography', 'picture', 'image'],
+    ['example', 'instance', 'case', 'illustration', 'sample', 'specimen', 'model'],
+    ['method', 'methodology', 'approach', 'technique', 'process', 'practice', 'strategy', 'way'],
+    ['bias', 'prejudice', 'slant', 'partiality', 'subjectivity', 'agenda', 'propaganda'],
+    ['explain', 'clarify', 'elaborate', 'describe', 'outline', 'detail', 'account', 'articulate'],
+    ['question', 'issue', 'debate', 'dilemma', 'tension', 'inquiry', 'problem']
+  ];
+
+  function stemForSemantic(loose) {
+    if (!loose || loose.length < 3) return loose || '';
+    let s = loose;
+    if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';
+    else if (s.length > 4 && /(?:ches|shes|xes|zes|ses)$/.test(s)) s = s.slice(0, -2);
+    else if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss') && !s.endsWith('us') && !s.endsWith('is')) s = s.slice(0, -1);
+    else if (s.length > 5 && s.endsWith('ing')) {
+      const base = s.slice(0, -3);
+      s = base.length >= 3 && base[base.length - 1] === base[base.length - 2] ? base.slice(0, -1) : base;
+    } else if (s.length > 4 && s.endsWith('ied')) s = s.slice(0, -3) + 'y';
+    else if (s.length > 4 && s.endsWith('ed')) {
+      const base = s.slice(0, -2);
+      s = base.length >= 3 && base[base.length - 1] === base[base.length - 2] ? base.slice(0, -1) : base;
+    }
+    return s;
+  }
+
+  const SEMANTIC_MAP = new Map();
+  (function buildSemanticIndex() {
+    const tmp = new Map();
+    for (let gi = 0; gi < SEMANTIC_GROUPS.length; gi++) {
+      for (const raw of SEMANTIC_GROUPS[gi]) {
+        const keys = new Set([raw, stemForSemantic(raw)]);
+        if (raw.length > 4 && raw.endsWith('e')) keys.add(raw.slice(0, -1));
+        for (const k of keys) {
+          if (!k) continue;
+          let arr = tmp.get(k);
+          if (!arr) { arr = []; tmp.set(k, arr); }
+          if (arr.indexOf(gi) === -1) arr.push(gi);
+        }
+      }
+    }
+    for (const [k, arr] of tmp.entries()) {
+      SEMANTIC_MAP.set(k, Int16Array.from(arr));
+    }
+  })();
+
+  function getSemanticGroups(loose) {
+    if (!loose || loose.length < 2) return null;
+    let g = SEMANTIC_MAP.get(loose);
+    if (g) return g;
+    const st = stemForSemantic(loose);
+    g = SEMANTIC_MAP.get(st);
+    if (g) return g;
+    if (st.length > 3 && !st.endsWith('e')) {
+      g = SEMANTIC_MAP.get(st + 'e');
+      if (g) return g;
+    }
+    return null;
+  }
+
+  function sharesSemanticGroup(ga, gb) {
+    if (!ga || !gb) return false;
+    if (ga.length === 1 && gb.length === 1) return ga[0] === gb[0];
+    for (let i = 0; i < ga.length; i++) {
+      const id = ga[i];
+      for (let j = 0; j < gb.length; j++) {
+        if (id === gb[j]) return true;
+      }
+    }
+    return false;
+  }
+
+  function areSemanticallyEquivalent(wordA, wordB) {
+    const la = normLoose(wordA);
+    const lb = normLoose(wordB);
+    if (!la || !lb) return false;
+    if (la === lb) return true;
+    const sa = stemForSemantic(la);
+    const sb = stemForSemantic(lb);
+    if (sa === sb && sa.length >= 3) return true;
+    return sharesSemanticGroup(getSemanticGroups(la), getSemanticGroups(lb));
+  }
+
   function tokenizeWords(str) {
     const out = [];
     const re = /\S+/g;
@@ -248,19 +409,35 @@
     return paras;
   }
 
+  let cachedTargetText = null;
+  let cachedTargetStream = null;
+
   function buildTargetTokenStream(targetText) {
+    if (targetText === cachedTargetText && cachedTargetStream) {
+      return cachedTargetStream;
+    }
     const targetParas = splitParagraphs(targetText);
     const targetTokens = [];
+    const rarePos = new Map();
     for (const tp of targetParas) {
       const toks = tokenizeWords(tp.text);
       for (let wi = 0; wi < toks.length; wi++) {
         const t = toks[wi];
+        const idx = targetTokens.length;
+        const isContent = t.loose.length >= 4 && !STOP_WORDS.has(t.loose);
+        if (isContent) {
+          let arr = rarePos.get(t.loose);
+          if (!arr) { arr = []; rarePos.set(t.loose, arr); }
+          if (arr.length < 8) arr.push(idx);
+        }
         targetTokens.push({
-          idx: targetTokens.length,
+          idx,
           raw: t.raw,
           strict: t.strict,
           loose: t.loose,
-          isContent: t.loose.length >= 4 && !STOP_WORDS.has(t.loose),
+          semStem: stemForSemantic(t.loose),
+          semGroups: getSemanticGroups(t.loose),
+          isContent,
           exactW: exactMatchWeight(t.loose),
           endsSent: endsSentence(t.strict) ? 1 : 0,
           paraIdx: tp.idx,
@@ -272,7 +449,12 @@
         });
       }
     }
-    return { targetParas, targetTokens };
+    const res = { targetParas, targetTokens, rarePos };
+    if (typeof targetText === 'string' && targetText.length <= 200000) {
+      cachedTargetText = targetText;
+      cachedTargetStream = res;
+    }
+    return res;
   }
 
   /**
@@ -355,6 +537,32 @@
     return wideLefts[Math.floor(wideLefts.length * 0.25)];
   }
 
+  // Reusable typed-array scratch buffers for zero-GC sub-millisecond DP alignment
+  let dpScratchTrace = new Uint8Array(0);
+  let dpScratchCols = 0;
+  let dpBufA = new Int32Array(0);
+  let dpBufB = new Int32Array(0);
+  let dpBufC = new Int32Array(0);
+  let dpBufD = new Int32Array(0);
+  let dpBufE = new Int32Array(0);
+  let dpBufF = new Int32Array(0);
+
+  function ensureDpBuffers(size, cols) {
+    if (dpScratchTrace.length < size) {
+      dpScratchTrace = new Uint8Array(Math.max(size, 65536));
+    }
+    if (dpScratchCols < cols) {
+      const cap = Math.max(cols, 512);
+      dpScratchCols = cap;
+      dpBufA = new Int32Array(cap);
+      dpBufB = new Int32Array(cap);
+      dpBufC = new Int32Array(cap);
+      dpBufD = new Int32Array(cap);
+      dpBufE = new Int32Array(cap);
+      dpBufF = new Int32Array(cap);
+    }
+  }
+
   /**
    * Core Semi-Global Weighted Affine-Gap Word-Stream DP.
    *
@@ -391,17 +599,20 @@
       };
     }
 
-    // For long documents (N * M > 500k), narrow target window via rare-word anchors with wide +/-350 padding
+    // For long documents (N * M > 220k), narrow target window via rare-word anchors with wide +/-320 padding
     let winStart = 0;
     let winEnd = totalM;
-    if (n * totalM > 500000) {
-      const tPos = new Map();
-      for (let j = 0; j < totalM; j++) {
-        const k = targetTokens[j].loose;
-        if (!k || k.length < 4 || STOP_WORDS.has(k)) continue;
-        let arr = tPos.get(k);
-        if (!arr) { arr = []; tPos.set(k, arr); }
-        if (arr.length < 8) arr.push(j);
+    if (n * totalM > 220000) {
+      let tPos = opts.rarePos || null;
+      if (!tPos) {
+        tPos = new Map();
+        for (let j = 0; j < totalM; j++) {
+          const k = targetTokens[j].loose;
+          if (!k || k.length < 4 || STOP_WORDS.has(k)) continue;
+          let arr = tPos.get(k);
+          if (!arr) { arr = []; tPos.set(k, arr); }
+          if (arr.length < 8) arr.push(j);
+        }
       }
       const offsets = [];
       for (let i = 0; i < n; i++) {
@@ -414,8 +625,8 @@
         offsets.sort((a, b) => a - b);
         const q25 = offsets[Math.floor(offsets.length * 0.25)];
         const q75 = offsets[Math.floor(offsets.length * 0.75)];
-        winStart = Math.max(0, Math.min(q25, q75) - 350);
-        winEnd = Math.min(totalM, Math.max(q25, q75) + n + 350);
+        winStart = Math.max(0, Math.min(q25, q75) - 320);
+        winEnd = Math.min(totalM, Math.max(q25, q75) + n + 320);
       }
     }
 
@@ -423,6 +634,7 @@
     const allowLeadSkip = !!opts.allowLeadSkip || winStart > 0;
     const allowTrailSkip = !!opts.allowTrailSkip || winEnd < totalM;
     const optionalLeadingTokens = opts.optionalLeadingTokens || 0;
+    const semanticLenient = Boolean(opts.semanticLenient);
 
     // Symmetric weighted affine-gap DP scoring:
     //  - Entering/exiting an edit region costs -5 each way (-10 round-trip), while D<->I
@@ -438,25 +650,51 @@
 
     const cols = m + 1;
     const size = (n + 1) * cols;
+    ensureDpBuffers(size, cols);
 
     // Trace bits per cell (i, j):
     //  bits 0..1: prev state for M (0=M, 1=D, 2=I)
     //  bits 2..3: prev state for D (0=M, 1=D, 2=I)
     //  bits 4..5: prev state for I (0=M, 1=D, 2=I)
-    //  bit 6: 1 if M diagonal was exact strict match, 0 if loose/prefix/near
-    const trace = new Uint8Array(size);
+    //  bit 6: 1 if M diagonal was exact strict match (or semantic match when enabled), 0 otherwise
+    const trace = dpScratchTrace;
 
-    let prevM = new Int32Array(cols);
-    let prevD = new Int32Array(cols);
-    let prevI = new Int32Array(cols);
-    let curM = new Int32Array(cols);
-    let curD = new Int32Array(cols);
-    let curI = new Int32Array(cols);
+    let prevM = dpBufA;
+    let prevD = dpBufB;
+    let prevI = dpBufC;
+    let curM = dpBufD;
+    let curD = dpBufE;
+    let curI = dpBufF;
 
-    // Precompute sentence-ending flags for canvas words once
+    // Precompute sentence-ending flags & optional semantic groups once (O(N) + O(M))
+    // so the inner N*M DP loop NEVER allocates strings or calls Map.get()!
     const cwSent = new Uint8Array(n);
+    const cwSemStems = semanticLenient ? new Array(n) : null;
+    const cwSemGroups = semanticLenient ? new Array(n) : null;
     for (let i = 0; i < n; i++) {
       cwSent[i] = endsSentence(canvasWords[i].strict) ? 1 : 0;
+      if (semanticLenient) {
+        const l = canvasWords[i].loose;
+        cwSemStems[i] = stemForSemantic(l);
+        cwSemGroups[i] = getSemanticGroups(l);
+      }
+    }
+    const ttStrictArr = new Array(m);
+    const ttLooseArr = new Array(m);
+    const ttExactWArr = new Int16Array(m);
+    const ttFlagsArr = new Uint8Array(m); // bit 0 = isContent, bit 1 = endsSent
+    const ttSemStemArr = semanticLenient ? new Array(m) : null;
+    const ttSemGrpArr = semanticLenient ? new Array(m) : null;
+    for (let j = 0; j < m; j++) {
+      const tt = targetTokens[winStart + j];
+      ttStrictArr[j] = tt.strict;
+      ttLooseArr[j] = tt.loose;
+      ttExactWArr[j] = tt.exactW !== undefined ? tt.exactW : exactMatchWeight(tt.loose);
+      ttFlagsArr[j] = (tt.isContent ? 1 : 0) | (tt.endsSent ? 2 : 0);
+      if (semanticLenient) {
+        ttSemStemArr[j] = tt.semStem !== undefined ? tt.semStem : stemForSemantic(tt.loose);
+        ttSemGrpArr[j] = tt.semGroups !== undefined ? tt.semGroups : getSemanticGroups(tt.loose);
+      }
     }
 
     // Initialize row i = 0
@@ -479,7 +717,11 @@
       const cw = canvasWords[i - 1];
       const cwStrict = cw.strict;
       const cwLoose = cw.loose;
+      const cwStrictLen = cwStrict.length;
       const cSent = cwSent[i - 1];
+      const cSemStem = semanticLenient ? cwSemStems[i - 1] : '';
+      const cSemGrp = semanticLenient ? cwSemGroups[i - 1] : null;
+      const cSemLenOk = cSemStem.length >= 3;
       const rowOff = i * cols;
 
       curM[0] = NEG_INF;
@@ -488,34 +730,50 @@
       trace[rowOff] = (i === 1 ? 0 : 1) << 2;
 
       for (let j = 1; j <= m; j++) {
-        const tt = targetTokens[winStart + j - 1];
-        const isExact = cwStrict === tt.strict;
+        const jm1 = j - 1;
+        const ttStrict = ttStrictArr[jm1];
         let diagScore = NEG_INF;
         let isMatchEdge = 0;
 
-        if (isExact) {
-          diagScore = tt.exactW !== undefined ? tt.exactW : exactMatchWeight(tt.loose);
+        if (cwStrict === ttStrict) {
+          diagScore = ttExactWArr[jm1];
           isMatchEdge = 1;
-        } else if (cwLoose && cwLoose === tt.loose) {
-          // Same word with case/punctuation difference ("artists" vs "Artists", "Past" vs "Past,")
-          // Penalize across sentence boundaries so end-of-sentence words don't bridge unrelated sentences
-          const sentDiff = cSent !== (tt.endsSent || 0);
-          diagScore = tt.isContent ? (sentDiff ? 2 : 6) : (sentDiff ? 1 : 2);
-          isMatchEdge = 0;
-        } else if (
-          cwStrict.length >= 2 &&
-          cwStrict.length < tt.strict.length &&
-          tt.strict.startsWith(cwStrict)
-        ) {
-          // Active mid-word typing prefix ("10:" -> "10:07", "apprec" -> "appreciate")
-          diagScore = tt.isContent ? 5 : 3;
-          isMatchEdge = 0;
         } else {
-          // Near-word typo/plural tie-break ("Ringleblum"<->"Ringelblum", "tench"<->"trench")
-          const nb = nearWordBonus(cwLoose, tt.loose, tt.isContent);
-          if (nb > 0) {
-            diagScore = nb;
-            isMatchEdge = 0;
+          const ttLoose = ttLooseArr[jm1];
+          const flags = ttFlagsArr[jm1];
+          const ttIsContent = (flags & 1) !== 0;
+          const ttEndsSent = (flags & 2) >> 1;
+
+          if (cwLoose && cwLoose === ttLoose) {
+            const sentDiff = cSent !== ttEndsSent;
+            if (semanticLenient && !sentDiff) {
+              const bw = ttExactWArr[jm1];
+              diagScore = bw > 6 ? bw - 1 : 5;
+              isMatchEdge = 1;
+            } else {
+              diagScore = ttIsContent ? (sentDiff ? 2 : 6) : (sentDiff ? 1 : 2);
+            }
+          } else if (
+            semanticLenient &&
+            cwLoose &&
+            ttLoose &&
+            ((cSemLenOk && cSemStem === ttSemStemArr[jm1]) ||
+              (cSemGrp && ttSemGrpArr[jm1] && sharesSemanticGroup(cSemGrp, ttSemGrpArr[jm1])))
+          ) {
+            const sentDiff = cSent !== ttEndsSent;
+            const bw = ttExactWArr[jm1];
+            diagScore = sentDiff ? (bw > 7 ? bw - 3 : 4) : (bw > 6 ? bw - 1 : 5);
+            isMatchEdge = 1;
+          } else if (
+            cwStrictLen >= 2 &&
+            cwStrictLen < ttStrict.length &&
+            ttStrict.charCodeAt(0) === cwStrict.charCodeAt(0) &&
+            ttStrict.startsWith(cwStrict)
+          ) {
+            diagScore = ttIsContent ? 5 : 3;
+          } else if (cwLoose && ttLoose) {
+            const nb = nearWordBonus(cwLoose, ttLoose, ttIsContent);
+            if (nb > 0) diagScore = nb;
           }
         }
 
@@ -770,8 +1028,195 @@
   }
 
   /**
+   * Decompose a coalesced wrong block (e.g. "or thought provoking imagery" -> "and thought-provoking imagery,")
+   * into minimal surgical sub-spans:
+   *  - `join` (`-`) between adjacent words that form a hyphenated target word ("thought" + "-" + "provoking")
+   *  - `suffix` (`,`, `.`, `s`, etc.) on words only missing trailing punctuation/inflection ("imagery" + ",")
+   *  - `replace` ONLY on genuinely replaced words ("or" -> "and")
+   */
+  function decomposeReplaceBlock(words, startIdx, endIdx, insToks) {
+    const cLen = endIdx - startIdx + 1;
+    const tLen = insToks.length;
+    if (cLen < 2 && tLen < 2) return null;
+
+    // Find monotonic structural anchors (compound hyphen joins, suffix edits, exact matches)
+    const anchors = [];
+    let ci = 0;
+    let ti = 0;
+    while (ci < cLen && ti < tLen) {
+      let best = null;
+      // Search a small forward window for the earliest structural anchor so 1-2 replaced words before it don't block it
+      for (let dc = 0; dc <= Math.min(3, cLen - 1 - ci) && !best; dc++) {
+        const a = ci + dc;
+        for (let dt = 0; dt <= Math.min(3, tLen - 1 - ti) && !best; dt++) {
+          const b = ti + dt;
+          const tRaw = typeof insToks[b] === 'string' ? insToks[b] : insToks[b].raw;
+          const tStrict = normStrict(tRaw);
+
+          // 1. Compound hyphen join: 3 words ("day to day" -> "day-to-day") or 2 words ("thought provoking" -> "thought-provoking")
+          if (tStrict.includes('-')) {
+            for (const spanLen of [3, 2]) {
+              if (a + spanLen > cLen) continue;
+              const parts = [];
+              let validParts = true;
+              for (let k = 0; k < spanLen; k++) {
+                const ps = normStrict(words[startIdx + a + k].text);
+                if (!ps) { validParts = false; break; }
+                parts.push(ps);
+              }
+              if (!validParts) continue;
+              const joined = parts.join('-');
+              if (joined === tStrict) {
+                best = { kind: 'join', cStart: a, cEnd: a + spanLen - 1, tIdx: b, trailingSuffix: '' };
+                break;
+              }
+              if (tStrict.startsWith(joined)) {
+                const rem = tStrict.slice(joined.length);
+                if (/^[,.;:!?)\]"'\u201D\u2019]+$/.test(rem)) {
+                  best = { kind: 'join', cStart: a, cEnd: a + spanLen - 1, tIdx: b, trailingSuffix: rem };
+                  break;
+                }
+              }
+            }
+            if (best) break;
+          }
+
+          // 2. Exact strict word match
+          if (words[startIdx + a].strict === tStrict) {
+            best = { kind: 'exact', cStart: a, cEnd: a, tIdx: b };
+            break;
+          }
+
+          // 3. Clean suffix edit (e.g. "imagery" -> "imagery,")
+          const sfx = classifySuffixEdit(words[startIdx + a], [tRaw]);
+          if (sfx && sfx.extraWords.length === 0) {
+            best = { kind: 'suffix', cStart: a, cEnd: a, tIdx: b, suffixText: sfx.suffixText };
+            break;
+          }
+        }
+      }
+      if (!best) break;
+      anchors.push(best);
+      ci = best.cEnd + 1;
+      ti = best.tIdx + 1;
+    }
+
+    if (!anchors.length) return null;
+
+    const out = [];
+    const emitGap = (cA, cB, tA, tB) => {
+      const hasC = cA <= cB;
+      const hasT = tA <= tB;
+      if (!hasC && !hasT) return;
+      const subToks = hasT ? insToks.slice(tA, tB + 1) : [];
+      const subWords = subToks.map(t => typeof t === 'string' ? t : t.raw);
+      if (hasC && hasT) {
+        const sfx = cA === cB ? classifySuffixEdit(words[startIdx + cA], subWords) : null;
+        if (sfx) {
+          out.push({
+            type: 'suffix',
+            wordStart: startIdx + cA,
+            wordEnd: startIdx + cA,
+            deleteText: '',
+            insertTokens: subToks,
+            insertWords: [sfx.suffixText, ...sfx.extraWords],
+            fullTargetWords: subWords,
+            noLeadingSpace: true,
+            slot: startIdx + cA + 1
+          });
+        } else {
+          out.push({
+            type: 'replace',
+            wordStart: startIdx + cA,
+            wordEnd: startIdx + cB,
+            deleteText: words.slice(startIdx + cA, startIdx + cB + 1).map(w => w.text).join(' '),
+            insertTokens: subToks,
+            insertWords: subWords,
+            noLeadingSpace: false,
+            slot: startIdx + cB + 1
+          });
+        }
+      } else if (hasC) {
+        out.push({
+          type: 'delete',
+          wordStart: startIdx + cA,
+          wordEnd: startIdx + cB,
+          deleteText: words.slice(startIdx + cA, startIdx + cB + 1).map(w => w.text).join(' '),
+          insertTokens: [],
+          insertWords: [],
+          noLeadingSpace: false,
+          slot: startIdx + cB + 1
+        });
+      } else {
+        out.push({
+          type: 'insert',
+          wordStart: -1,
+          wordEnd: -1,
+          deleteText: '',
+          insertTokens: subToks,
+          insertWords: subWords,
+          noLeadingSpace: false,
+          slot: startIdx + cA
+        });
+      }
+    };
+
+    let prevC = 0;
+    let prevT = 0;
+    for (const an of anchors) {
+      emitGap(prevC, an.cStart - 1, prevT, an.tIdx - 1);
+      const tTok = insToks[an.tIdx];
+      const tRaw = typeof tTok === 'string' ? tTok : tTok.raw;
+      if (an.kind === 'join') {
+        for (let k = an.cStart; k < an.cEnd; k++) {
+          out.push({
+            type: 'join',
+            wordStart: startIdx + k,
+            wordEnd: startIdx + k + 1,
+            deleteText: '',
+            insertTokens: [tTok],
+            insertWords: ['-'],
+            fullTargetWords: [tRaw],
+            noLeadingSpace: true,
+            slot: startIdx + k + 1
+          });
+        }
+        if (an.trailingSuffix) {
+          out.push({
+            type: 'suffix',
+            wordStart: startIdx + an.cEnd,
+            wordEnd: startIdx + an.cEnd,
+            deleteText: '',
+            insertTokens: [tTok],
+            insertWords: [an.trailingSuffix],
+            fullTargetWords: [tRaw],
+            noLeadingSpace: true,
+            slot: startIdx + an.cEnd + 1
+          });
+        }
+      } else if (an.kind === 'suffix') {
+        out.push({
+          type: 'suffix',
+          wordStart: startIdx + an.cStart,
+          wordEnd: startIdx + an.cStart,
+          deleteText: '',
+          insertTokens: [tTok],
+          insertWords: [an.suffixText],
+          fullTargetWords: [tRaw],
+          noLeadingSpace: true,
+          slot: startIdx + an.cStart + 1
+        });
+      }
+      prevC = an.cEnd + 1;
+      prevT = an.tIdx + 1;
+    }
+    emitGap(prevC, cLen - 1, prevT, tLen - 1);
+    return out;
+  }
+
+  /**
    * Extract clean edit spans from a stream alignment.
-   * Emits `replace`, `delete`, `insert`, and `suffix` (`noLeadingSpace: true`) spans.
+   * Emits `replace`, `delete`, `insert`, `suffix`, and `join` (`-`) spans.
    */
   function getEditSpans(words, alignment) {
     const { wordStates, slotGhosts } = alignment;
@@ -817,16 +1262,23 @@
             slot: i + 1
           });
         } else {
-          spans.push({
-            type: insToks.length > 0 ? 'replace' : 'delete',
-            wordStart: i,
-            wordEnd: j,
-            deleteText: words.slice(i, j + 1).map(w => w.text).join(' '),
-            insertTokens: [...insToks],
-            insertWords: insWords,
-            noLeadingSpace: false,
-            slot: j + 1
-          });
+          const decomposed = (insToks.length > 0 && !crossesPara && (j > i || insToks.length > 1))
+            ? decomposeReplaceBlock(words, i, j, insToks)
+            : null;
+          if (decomposed && decomposed.length > 0) {
+            for (const sub of decomposed) spans.push(sub);
+          } else {
+            spans.push({
+              type: insToks.length > 0 ? 'replace' : 'delete',
+              wordStart: i,
+              wordEnd: j,
+              deleteText: words.slice(i, j + 1).map(w => w.text).join(' '),
+              insertTokens: [...insToks],
+              insertWords: insWords,
+              noLeadingSpace: false,
+              slot: j + 1
+            });
+          }
         }
         i = j + 1;
       } else {
@@ -1014,8 +1466,8 @@
   /**
    * Main v3.1 Entrypoint: Align ALL visible Google Docs canvas lines directly to target blueprint!
    */
-  function alignVisibleCanvasToBlueprint(flatLines, targetText) {
-    const { targetParas, targetTokens } = buildTargetTokenStream(targetText);
+  function alignVisibleCanvasToBlueprint(flatLines, targetText, opts = {}) {
+    const { targetParas, targetTokens, rarePos } = buildTargetTokenStream(targetText);
     const chromeSet = classifyPageChromeLines(flatLines, targetParas);
     const bodyLeftX = estimateBodyLeftX(flatLines, chromeSet);
 
@@ -1066,7 +1518,9 @@
     const alignment = alignWordStreamAffine(words, targetTokens, {
       allowLeadSkip,
       allowTrailSkip,
-      optionalLeadingTokens
+      optionalLeadingTokens,
+      rarePos,
+      semanticLenient: Boolean(opts && opts.semanticLenient)
     });
 
     const spans = getEditSpans(words, alignment);
@@ -1243,9 +1697,10 @@
     return kept;
   }
 
-  function buildFullDocBlueprint(currentText, targetText) {
+  function buildFullDocBlueprint(currentText, targetText, opts = {}) {
     const curParas = splitParagraphs(currentText);
     const tgtParas = splitParagraphs(targetText);
+    const semanticLenient = Boolean(opts && opts.semanticLenient);
     const cands = [];
     for (let ti = 0; ti < tgtParas.length; ti++) {
       for (let ci = 0; ci < curParas.length; ci++) {
@@ -1285,7 +1740,7 @@
 
       const curToks = cp ? tokenizeWords(cp.text).map(w => ({ text: w.raw, strict: w.strict, loose: w.loose })) : [];
       const { targetTokens: tgtToks } = buildTargetTokenStream(tp.text);
-      const al = alignWordStreamAffine(curToks, tgtToks, { allowLeadSkip: false, allowTrailSkip: false });
+      const al = alignWordStreamAffine(curToks, tgtToks, { allowLeadSkip: false, allowTrailSkip: false, semanticLenient });
 
       totalMatched += al.stats.matched;
       totalTargetWords += al.stats.totalTarget;
@@ -1340,7 +1795,8 @@
     getEditSpans,
     getCursorGhostFromAlignment,
     alignVisibleCanvasToBlueprint,
-    buildFullDocBlueprint
+    buildFullDocBlueprint,
+    areSemanticallyEquivalent
   };
 
   root.DocMaticaEngine = api;
