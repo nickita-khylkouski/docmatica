@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.0';
+  const VERSION = '3.6.1';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -3299,20 +3299,25 @@
       wordsByPage.get(uid).push(wi);
     }
 
+    // Carry overflow draw commands cleanly from Page N onto Page N+1 so no line is EVER sliced at page breaks!
+    let carryCommands = [];
+
     for (const vp of validPages) {
       const uid = vp.page.uid;
       const pageRect = vp.rect;
       const wIndices = wordsByPage.get(uid);
-      if (!wIndices || !wIndices.length) continue;
+      if ((!wIndices || !wIndices.length) && !carryCommands.length) continue;
 
       const pitch = vp.page.linePitch || 32;
       const leftMargin = Math.max(48, bodyLeftX || 96);
       const rightMargin = Math.max(leftMargin + 220, pageRect.width - leftMargin + 4);
+      const pageTopMargin = Math.max(72, (wIndices && wIndices.length ? words[wIndices[0]].fl.line.baseY : 96));
+      const pageBottomLimit = Math.max(pageTopMargin + 200, pageRect.height - 64);
 
       // Partition page's words into visual paragraphs
       const paras = [];
       let curPara = null;
-      for (const wi of wIndices) {
+      for (const wi of (wIndices || [])) {
         const w = words[wi];
         const fl = w.fl;
         const prevFl = curPara ? curPara.lastFl : null;
@@ -3345,6 +3350,24 @@
       let maxBottomY = 0;
       let cursorBaseY = 0;
 
+      // Place any lines carried over from the previous page at the top of this page
+      if (carryCommands.length > 0) {
+        const carryPitch = Math.max(22, Math.round(pitch * 0.78));
+        const baseShift = pageTopMargin - carryCommands[0].baseY;
+        const firstLineY = carryCommands[0].baseY;
+        let lastCarryY = pageTopMargin;
+        for (const cmd of carryCommands) {
+          const lineStep = Math.round((cmd.baseY - firstLineY) / Math.max(1, cmd.pitchUsed || pitch));
+          const ny = pageTopMargin + lineStep * carryPitch;
+          drawCommands.push({ ...cmd, baseY: ny });
+          if (ny > lastCarryY) lastCarryY = ny;
+        }
+        maskBands.push({ top: Math.max(0, Math.floor(pageTopMargin - 20)), bottom: Math.ceil(lastCarryY + 14) });
+        cursorBaseY = lastCarryY;
+        maxBottomY = Math.max(maxBottomY, lastCarryY + 12);
+        carryCommands = [];
+      }
+
       for (let pi = 0; pi < paras.length; pi++) {
         const para = paras[pi];
         const fz = para.fontSize || 16;
@@ -3363,16 +3386,16 @@
           if (!emittedInsertSlots.has(wi + 1) && insertsBySlot.has(wi + 1)) { paraHasEdits = true; break; }
         }
 
-        const pushedDown = pi > 0 && cursorBaseY + Math.max(pitch * 1.15, fz * 1.9) > para.startBaseY + 2;
+        const pushedDown = (pi > 0 || cursorBaseY > 0) && cursorBaseY + Math.max(pitch * 1.08, fz * 1.75) > para.startBaseY + 2;
         if (!paraHasEdits && !pushedDown) {
           // Clean, unshifted paragraph: do NOT mask or redraw — leave native Google Docs canvas 100% untouched!
           cursorBaseY = para.lastFl.line.baseY;
           continue;
         }
 
-        const paraStartY = pi === 0
+        const paraStartY = (pi === 0 && cursorBaseY === 0)
           ? para.startBaseY
-          : Math.max(para.startBaseY, cursorBaseY + Math.max(pitch * 1.15, fz * 1.9));
+          : Math.max(para.startBaseY, cursorBaseY + Math.max(pitch * 1.08, fz * 1.75));
         const bandTopY = Math.min(paraStartY, para.firstFl.line.baseY) - fz * 1.15;
 
         // Flatten words + active spans into inline tokens
@@ -3491,10 +3514,13 @@
           pushInsertsAt(wi + 1);
         }
 
-        // Measure and wrap tokens onto lines using exact document geometry
+        // Measure and wrap tokens onto lines; tighten pitch slightly for heavily expanded paragraphs so they fit cleanly!
+        const densePara = toks.length > pWords.length + 14;
+        const effectivePitch = densePara ? Math.max(Math.round(fz * 1.46), Math.round(pitch * 0.78)) : pitch;
         let cx = para.firstLineX;
         let cy = paraStartY;
         let firstOnLine = true;
+        let paraMaxOnPageY = paraStartY;
         for (let ti = 0; ti < toks.length; ti++) {
           const tk = toks[ti];
           let tw = 0;
@@ -3524,19 +3550,25 @@
           const gap = (firstOnLine || tk.noSpace) ? 0 : spaceW;
           if (!firstOnLine && cx + gap + tw > rightMargin) {
             cx = leftMargin;
-            cy += pitch;
+            cy += effectivePitch;
             firstOnLine = true;
           }
           const drawX = cx + (firstOnLine || tk.noSpace ? 0 : spaceW);
-          drawCommands.push({ tk, x: drawX, baseY: cy, w: tw, fz });
-          if (tk.wi >= 0) {
-            expandedWordPos.set(tk.wi, { x: drawX, baseY: cy, w: tw, fz, font: tk.font, text: tk.text });
+          const cmd = { tk, x: drawX, baseY: cy, w: tw, fz, pitchUsed: effectivePitch };
+          if (cy > pageBottomLimit) {
+            carryCommands.push(cmd);
+          } else {
+            drawCommands.push(cmd);
+            paraMaxOnPageY = Math.max(paraMaxOnPageY, cy);
+            if (tk.wi >= 0) {
+              expandedWordPos.set(tk.wi, { x: drawX, baseY: cy, w: tw, fz, font: tk.font, text: tk.text });
+            }
           }
           cx = drawX + tw;
           firstOnLine = false;
         }
-        cursorBaseY = cy;
-        const bandBotY = Math.max(cy, para.lastFl.line.baseY) + fz * 0.65;
+        cursorBaseY = Math.min(cy, pageBottomLimit);
+        const bandBotY = Math.min(pageRect.height - 20, Math.max(paraMaxOnPageY, para.lastFl.line.baseY) + fz * 0.65);
         maskBands.push({ top: Math.max(0, Math.floor(bandTopY - 4)), bottom: Math.ceil(bandBotY + 6) });
         maxBottomY = Math.max(maxBottomY, bandBotY);
       }
@@ -3546,7 +3578,7 @@
       const c = getOrCreateMarksCanvas(uid);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = Math.max(1, Math.round(pageRect.width));
-      const h = Math.max(Math.round(pageRect.height), Math.ceil(maxBottomY + 24));
+      const h = Math.round(pageRect.height);
       const tw = Math.round(w * dpr);
       const th = Math.round(h * dpr);
       if (c.width !== tw || c.height !== th) {
@@ -4195,7 +4227,7 @@
             btn.type = 'button';
             btn.textContent = selSpans.length > 1 ? `Ignore (${selSpans.length})` : 'Ignore';
             btn.title = 'Ignore all highlighted schematic changes in your selection';
-            btn.style.left = `${toX(selPageRect.left + 12)}px`;
+            btn.style.left = `${toX(Math.max(edRect.left + 8, selPageRect.left + 12))}px`;
             btn.style.top = `${toY(Math.max(selPageRect.top + 8, firstSel.top - 2))}px`;
             btn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
             btn.addEventListener('click', (e) => {
@@ -4894,7 +4926,7 @@
           btn.type = 'button';
           btn.textContent = selSpans.length > 1 ? `Ignore (${selSpans.length})` : 'Ignore';
           btn.title = 'Ignore all highlighted schematic changes in your selection';
-          btn.style.left = `${toX(selPageRect.left + 12)}px`;
+          btn.style.left = `${toX(Math.max(edRect.left + 8, selPageRect.left + 12))}px`;
           btn.style.top = `${toY(Math.max(selPageRect.top + 8, firstSel.top - 2))}px`;
           btn.addEventListener('mousedown', (e) => {
             e.preventDefault();

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.6.0';
+  const HOOK_VERSION = '3.6.1';
   if (window.__DOCMATICA_HOOK_V34__) return;
   window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
