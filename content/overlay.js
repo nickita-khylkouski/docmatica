@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.4.2';
+  const VERSION = '3.5.0';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -455,9 +455,9 @@
       background: #ffffff;
       box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
       pointer-events: none;
-      font-family: Arial, -apple-system, BlinkMacSystemFont, sans-serif;
-      font-size: 15px;
-      line-height: 1.95;
+      font-family: "Times New Roman", Times, Georgia, serif;
+      font-size: 16px;
+      line-height: 2.0;
       color: #000000;
       display: none;
     }
@@ -471,7 +471,7 @@
       border: 1px solid var(--dm-rule-light);
       border-radius: 4px;
       padding: 7px 12px;
-      margin-bottom: 24px;
+      margin-bottom: 22px;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -481,7 +481,46 @@
     .dm-u-para { position: relative; margin-bottom: 14px; }
     .dm-u-para.kind-body { text-indent: 48px; }
     .dm-u-para.kind-meta { text-align: center; }
-    .dm-u-para.kind-source { font-size: 13.5px; line-height: 1.55; margin-bottom: 7px; padding-left: 24px; text-indent: -24px; }
+    .dm-u-para.kind-source { font-size: 14px; line-height: 1.6; margin-bottom: 7px; padding-left: 24px; text-indent: -24px; }
+    .dm-ex-del {
+      background: rgba(220, 38, 38, 0.13);
+      color: #b91c1c;
+      text-decoration: line-through;
+      text-decoration-color: rgba(220, 38, 38, 0.85);
+      text-decoration-thickness: 1.5px;
+      border-radius: 2px;
+      padding: 0 1.5px;
+    }
+    .dm-ex-rep-old {
+      background: rgba(234, 88, 12, 0.13);
+      color: #9a3412;
+      text-decoration: line-through;
+      text-decoration-color: rgba(234, 88, 12, 0.85);
+      text-decoration-thickness: 1.5px;
+      border-radius: 2px;
+      padding: 0 1.5px;
+    }
+    .dm-ex-rep-new {
+      background: rgba(234, 88, 12, 0.14);
+      color: #c2410c;
+      border-bottom: 1.5px solid rgba(234, 88, 12, 0.65);
+      border-radius: 2px;
+      padding: 0 2px;
+    }
+    .dm-ex-ins {
+      background: rgba(22, 163, 74, 0.13);
+      color: #15803d;
+      border-bottom: 1.5px solid rgba(22, 163, 74, 0.62);
+      border-radius: 2px;
+      padding: 0 1.5px;
+    }
+    .dm-ex-para-missing {
+      background: rgba(22, 163, 74, 0.08);
+      border-left: 2.5px solid #16a34a;
+      color: #15803d;
+      padding: 6px 10px;
+      border-radius: 0 4px 4px 0;
+    }
     .dm-u-tag {
       position: absolute; left: -76px; top: 5px; text-indent: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
@@ -981,8 +1020,8 @@
     <div id="dm-hover-root"></div>
     <div id="dm-bar" class="dm-hidden">
       <div class="dm-seg" id="dm-view-seg">
-        <button data-v="live" class="on" title="Live schematic overlay (Alt+V)">Edit</button>
-        <button data-v="updated" title="Clean paper preview of target draft (Alt+V)">Preview</button>
+        <button data-v="live" class="on" title="Compact live schematic overlay on canvas (Alt+V)">Compact</button>
+        <button data-v="updated" title="Expanded view — all schematic edits fully expanded inline, zero jumping (Alt+V)">Expanded</button>
       </div>
       <div class="dm-div"></div>
       <div class="dm-meter">
@@ -1242,10 +1281,37 @@
 
   function getSelectionRects() {
     const out = [];
+    // 1. Legacy DOM selection overlays (if present)
     const overlays = document.querySelectorAll('.kix-selection-overlay');
     for (const el of overlays) {
       const r = el.getBoundingClientRect();
       if (r.width > 2 && r.height > 2) out.push(r);
+    }
+    // 2. Canvas-rendered blue selection rectangles captured by canvas-hook.js (modern Google Docs!)
+    if (out.length === 0 && state.pages && state.pages.length > 0) {
+      const canvasByUid = new Map();
+      document.querySelectorAll('canvas.kix-canvas-tile-content').forEach(c => {
+        if (c.dataset && c.dataset.docmaticaUid) canvasByUid.set(c.dataset.docmaticaUid, c);
+      });
+      for (const p of state.pages) {
+        if (!p || !p.selectionRects || !p.selectionRects.length) continue;
+        const c = canvasByUid.get(p.uid);
+        if (!c) continue;
+        const cr = c.getBoundingClientRect();
+        if (!cr || cr.width < 10 || cr.height < 10) continue;
+        for (const sr of p.selectionRects) {
+          if (sr.w > 2 && sr.h > 2) {
+            out.push({
+              left: cr.left + sr.x,
+              top: cr.top + sr.y,
+              right: cr.left + sr.x + sr.w,
+              bottom: cr.top + sr.y + sr.h,
+              width: sr.w,
+              height: sr.h
+            });
+          }
+        }
+      }
     }
     return out;
   }
@@ -2084,13 +2150,8 @@
       p.horizonStartTokenIdx = firstIdx;
       p.horizonEndTokenIdx = endTok.idx;
       p.horizonBoundaryKind = boundaryKind;
-      ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
-        tokens,
-        endPos,
-        ghostPlan.prefixTrim || 0,
-        Boolean(ghostPlan.needsLeadingSpace)
-      );
-      ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
+      // Show full ghost text (never truncate with '···') while Pace tracks clause/sentence rhythm
+      ghostPlan.expansionReq.hasMoreAfterHorizon = false;
       p.activeBeat = null;
       return null;
     }
@@ -2119,30 +2180,13 @@
       p.horizonStartTokenIdx = firstIdx;
       p.horizonEndTokenIdx = tokens[Math.max(0, endPos)].idx;
       p.horizonBoundaryKind = boundaryKind;
-      ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
-        tokens,
-        endPos,
-        ghostPlan.prefixTrim || 0,
-        Boolean(ghostPlan.needsLeadingSpace)
-      );
-      ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
+      ghostPlan.expansionReq.hasMoreAfterHorizon = false;
       p.activeBeat = null;
       return null;
     }
 
-    // 5. Still typing inside the active revealed clause -> slice strictly up to `horizonEndTokenIdx`
-    let cutIdx = 0;
-    for (let i = 0; i < tokens.length; i++) {
-      if (tokens[i].idx <= p.horizonEndTokenIdx) cutIdx = i;
-      else break;
-    }
-    ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
-      tokens,
-      cutIdx,
-      ghostPlan.prefixTrim || 0,
-      Boolean(ghostPlan.needsLeadingSpace)
-    );
-    ghostPlan.expansionReq.hasMoreAfterHorizon = cutIdx < tokens.length - 1;
+    // 5. Still typing inside the active clause — show full text with zero '···' truncation
+    ghostPlan.expansionReq.hasMoreAfterHorizon = false;
     p.activeBeat = null;
     return null;
   }
@@ -4443,6 +4487,12 @@
       }
     }
 
+    // If caret sits strictly inside an ALREADY MATCHED word (e.g. "emoti|onally"), never paint
+    // the following slot's ghost text on top of the right half of that word!
+    if (splitWordIdx >= 0 && alignment.wordStates[splitWordIdx] === 'matched') {
+      return null;
+    }
+
     // Virtual cursor-split when caret sits strictly inside a glued word (e.g. "value|Alternatively,")
     let evalWords = words;
     let evalAlignment = alignment;
@@ -4731,11 +4781,142 @@
     }
   }
 
+  function renderCharDiffHtml(wordText, charOps) {
+    if (!charOps || !charOps.length) return escapeHtml(wordText);
+    let html = '';
+    let pos = 0;
+    for (const op of charOps) {
+      if (op.op === 'ins') {
+        if (op.at > pos) html += escapeHtml(wordText.slice(pos, op.at));
+        html += `<span class="dm-ex-ins">${escapeHtml(op.text)}</span>`;
+        pos = op.at;
+      } else if (op.op === 'del') {
+        if (op.start > pos) html += escapeHtml(wordText.slice(pos, op.start));
+        html += `<span class="dm-ex-del">${escapeHtml(wordText.slice(op.start, op.end))}</span>`;
+        pos = op.end;
+      } else if (op.op === 'rep') {
+        if (op.start > pos) html += escapeHtml(wordText.slice(pos, op.start));
+        html += `<span class="dm-ex-rep-old">${escapeHtml(wordText.slice(op.start, op.end))}</span><span class="dm-ex-rep-new">${escapeHtml(op.insText || '')}</span>`;
+        pos = op.end;
+      }
+    }
+    if (pos < wordText.length) html += escapeHtml(wordText.slice(pos));
+    return html;
+  }
+
+  function renderExpandedInlineParaHtml(srcText, tgtText) {
+    const srcToks = Engine.tokenizeWords(srcText || '');
+    const tgtStream = Engine.buildTargetTokenStream(tgtText || '');
+    const words = srcToks.map(t => ({
+      text: t.raw,
+      strict: t.strict,
+      loose: t.loose
+    }));
+    if (!words.length) {
+      return `<div class="dm-ex-para-missing">${escapeHtml(tgtText || '')}</div>`;
+    }
+    const al = Engine.alignWordStreamAffine(words, tgtStream.targetTokens, {
+      semanticLenient: state.semanticLenient,
+      allowLeadSkip: false,
+      allowTrailSkip: false
+    });
+    const rawSpans = Engine.getEditSpans(words, al);
+    const activeSpans = rawSpans.filter(sp => !isSpanIgnored(sp, words));
+
+    // Index spans by wordStart and insert slot
+    const spanByWordStart = new Map();
+    const insertsBySlot = new Map();
+    for (const sp of activeSpans) {
+      if (sp.type === 'insert') {
+        if (!insertsBySlot.has(sp.slot)) insertsBySlot.set(sp.slot, []);
+        insertsBySlot.get(sp.slot).push(sp);
+      } else if (sp.wordStart >= 0) {
+        if (!spanByWordStart.has(sp.wordStart)) spanByWordStart.set(sp.wordStart, []);
+        spanByWordStart.get(sp.wordStart).push(sp);
+      }
+    }
+
+    const parts = [];
+    const emitSlotInserts = (slot) => {
+      const insList = insertsBySlot.get(slot);
+      if (!insList) return;
+      for (const isp of insList) {
+        if (isp.insertWords && isp.insertWords.length) {
+          parts.push(`<span class="dm-ex-ins">${escapeHtml(isp.insertWords.join(' '))}</span>`);
+        }
+      }
+    };
+
+    emitSlotInserts(0);
+    let i = 0;
+    while (i < words.length) {
+      const wSpans = spanByWordStart.get(i);
+      if (wSpans && wSpans.length) {
+        const sp = wSpans[0];
+        if (sp.type === 'delete') {
+          const delStr = words.slice(sp.wordStart, sp.wordEnd + 1).map(w => w.text).join(' ');
+          parts.push(`<span class="dm-ex-del">${escapeHtml(delStr)}</span>`);
+          i = sp.wordEnd + 1;
+          emitSlotInserts(i);
+          continue;
+        }
+        if (sp.type === 'replace') {
+          const oldStr = words.slice(sp.wordStart, sp.wordEnd + 1).map(w => w.text).join(' ');
+          const newStr = (sp.insertWords || []).join(' ');
+          parts.push(`<span class="dm-ex-rep-old">${escapeHtml(oldStr)}</span> <span class="dm-ex-rep-new">${escapeHtml(newStr)}</span>`);
+          i = sp.wordEnd + 1;
+          emitSlotInserts(i);
+          continue;
+        }
+        if (sp.type === 'chardiff') {
+          parts.push(renderCharDiffHtml(words[i].text, sp.charOps));
+          i++;
+          emitSlotInserts(i);
+          continue;
+        }
+        if (sp.type === 'suffix') {
+          const sfx = sp.insertWords[0] || '';
+          const extra = sp.insertWords.slice(1).join(' ');
+          const extraHtml = extra ? ` <span class="dm-ex-ins">${escapeHtml(extra)}</span>` : '';
+          parts.push(`${escapeHtml(words[i].text)}<span class="dm-ex-ins">${escapeHtml(sfx)}</span>${extraHtml}`);
+          i++;
+          emitSlotInserts(i);
+          continue;
+        }
+        if (sp.type === 'join' && i + 1 < words.length) {
+          // Check if the second word also has a suffix
+          const nextSpans = spanByWordStart.get(i + 1);
+          const nextSfx = nextSpans && nextSpans.find(s => s.type === 'suffix');
+          if (nextSfx) {
+            const sfx = nextSfx.insertWords[0] || '';
+            const extra = nextSfx.insertWords.slice(1).join(' ');
+            const extraHtml = extra ? ` <span class="dm-ex-ins">${escapeHtml(extra)}</span>` : '';
+            parts.push(`${escapeHtml(words[i].text)}<span class="dm-ex-ins">-</span>${escapeHtml(words[i + 1].text)}<span class="dm-ex-ins">${escapeHtml(sfx)}</span>${extraHtml}`);
+          } else {
+            parts.push(`${escapeHtml(words[i].text)}<span class="dm-ex-ins">-</span>${escapeHtml(words[i + 1].text)}`);
+          }
+          i += 2;
+          emitSlotInserts(i);
+          continue;
+        }
+      }
+      parts.push(escapeHtml(words[i].text));
+      i++;
+      emitSlotInserts(i);
+    }
+    return parts.join(' ');
+  }
+
   /**
-   * Render Mode 2 (100% Opaque Clean Updated View — hides `✓` tags on completed paragraphs).
+   * Render Mode 2 (Expanded — ALL schematic edits fully expanded inline at once, zero jumping!).
    */
   function renderUpdatedView() {
-    if (state.viewMode !== 'updated' || !state.fullBlueprint) {
+    if (state.viewMode !== 'updated' || !state.targetText) {
+      hideUpdatedSheets();
+      return;
+    }
+    if (!state.fullBlueprint) rebuildFullBlueprint();
+    if (!state.fullBlueprint) {
       hideUpdatedSheets();
       return;
     }
@@ -4745,51 +4926,37 @@
     if (anchor) $updatedSheet.classList.remove('visible');
     else if ($scrollUpdatedSheet) $scrollUpdatedSheet.classList.remove('visible');
 
+    // Merge live visible canvas text into matching paragraphs so Expanded updates LIVE as you type!
+    const liveTextByParaIdx = new Map();
+    const { flatLines } = getLiveFlatLines();
+    if (flatLines.length) {
+      const stream = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText, {
+        semanticLenient: state.semanticLenient
+      });
+      for (const ps of (stream.paraStatuses || [])) {
+        if (ps.isCompleteVisible && ps.targetPara) {
+          const pWords = [];
+          for (let wi = ps.wordStart; wi <= ps.wordEnd && wi < stream.words.length; wi++) {
+            if (wi >= 0) pWords.push(stream.words[wi].text);
+          }
+          if (pWords.length) liveTextByParaIdx.set(ps.targetPara.idx, pWords.join(' '));
+        }
+      }
+    }
+
     const htmlParts = [
-      `<div class="dm-u-banner"><span><strong>Preview</strong> — solid ink matches your document; shaded text shows remaining edits</span><span>Alt+V to edit</span></div>`
+      `<div class="dm-u-banner"><span><strong>Expanded</strong> — all deletions, replacements, and additions shown inline (zero jumping)</span><span>Alt+V for Compact</span></div>`
     ];
     state.fullBlueprint.blocks.forEach((blk, idx) => {
-      const ov = state.liveParaOverrides.get(idx);
-      let stats = blk.stats;
-      let tokens = blk.updatedTokens;
-      let status = blk.status;
-      if (ov && ov.stats && ov.updatedTokens) {
-        stats = ov.stats;
-        tokens = ov.updatedTokens;
-        status = stats.wrong === 0 && stats.missing === 0 && !blk.isMoved ? 'complete' : blk.isMoved ? 'moved' : 'active';
-      }
-      const pctBlk = stats.totalTarget > 0 ? Math.round((stats.matched / stats.totalTarget) * 100) : 0;
-      const tagClass = blk.isMoved ? 'move' : 'wip';
-      const tagText = blk.isMoved ? 'Move' : `${pctBlk}%`;
-
-      const grouped = [];
-      for (const t of tokens) {
-        const last = grouped[grouped.length - 1];
-        if (last && last.state === t.state) last.text += ' ' + t.text;
-        else grouped.push({ state: t.state, text: t.text });
-      }
-      const wordsHtml = grouped
-        .map(g => `<span class="dm-w-${g.state}">${escapeHtml(g.text)}</span>`)
-        .join(' ');
-
-      const tagHtml = status === 'complete'
-        ? ''
-        : `<span class="dm-u-tag ${tagClass}" data-copy-blk="${escapeHtml(blk.tgtText)}" title="Click to copy updated ${escapeHtml(blk.label)}">${tagText}</span>`;
-
+      const liveSrc = liveTextByParaIdx.has(idx) ? liveTextByParaIdx.get(idx) : (blk.srcText || '');
+      const bodyHtml = renderExpandedInlineParaHtml(liveSrc, blk.tgtText || '');
       htmlParts.push(`
         <div class="dm-u-para kind-${blk.kind}">
-          ${tagHtml}
-          ${wordsHtml}
+          ${bodyHtml}
         </div>
       `);
     });
     sheet.innerHTML = htmlParts.join('');
-    sheet.querySelectorAll('[data-copy-blk]').forEach(el => {
-      el.addEventListener('click', () => {
-        navigator.clipboard?.writeText(el.dataset.copyBlk);
-        showToast('Copied updated paragraph ✓');
-      });
-    });
     sheet.classList.add('visible');
   }
 
@@ -5399,7 +5566,7 @@
     if (k === 'v' || k === 'h') {
       const next = state.viewMode === 'live' ? 'updated' : 'live';
       setViewMode(next);
-      showToast(next === 'live' ? 'Edit mode' : 'Preview mode');
+      showToast(next === 'live' ? 'Compact mode' : 'Expanded mode');
       e.preventDefault();
     } else if (k === 'p') {
       setPaceEnabled(!state.pace.enabled);

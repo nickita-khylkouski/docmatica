@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.4.2';
+  const HOOK_VERSION = '3.5.0';
   if (window.__DOCMATICA_HOOK_V34__) return;
   window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
@@ -570,14 +570,94 @@
       return origClip.apply(this, arguments);
     });
 
+    // Track blue text-selection highlight rectangles painted onto Google Docs' canvas tiles
+    const selectionRectsMap = window.__DOCMATICA_SEL_MAP__ || (window.__DOCMATICA_SEL_MAP__ = new WeakMap());
+
+    function isBlueSelectionColor(style) {
+      if (typeof style !== 'string') return false;
+      const s = style.trim().toLowerCase();
+      if (!s || s === '#fff' || s === '#ffffff' || s === 'white' || s === '#000' || s === '#000000' || s === 'black') return false;
+      let r = -1, g = -1, b = -1, a = 1;
+      const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
+      if (hex) {
+        const h = hex[1];
+        if (h.length === 3) {
+          r = parseInt(h[0] + h[0], 16); g = parseInt(h[1] + h[1], 16); b = parseInt(h[2] + h[2], 16);
+        } else {
+          r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+        }
+      } else {
+        const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(s);
+        if (rgb) {
+          r = +rgb[1]; g = +rgb[2]; b = +rgb[3]; a = rgb[4] !== undefined ? +rgb[4] : 1;
+        }
+      }
+      if (r < 0 || a < 0.08) return false;
+      // Google Docs selection blue: #b4d5fe / rgb(180,213,254) / rgba(172,206,247,...) / rgba(66,133,244,...)
+      return b >= 140 && b > r + 15 && b >= g;
+    }
+
+    function clearSelectionBand(c, x, y, w, h, m, st) {
+      const list = selectionRectsMap.get(c);
+      if (!list || !list.length) return false;
+      const raw = expandRectBounds(null, m, x, y, w, h);
+      const eff = st && st.curClip ? intersectRect(raw, st.curClip) : raw;
+      if (!eff) return false;
+      const cw = c.width || 816;
+      const ch = c.height || 1056;
+      if ((eff.right - eff.left) >= cw * 0.85 && (eff.bottom - eff.top) >= ch * 0.85) {
+        selectionRectsMap.set(c, []);
+        return true;
+      }
+      let write = 0;
+      for (let i = 0; i < list.length; i++) {
+        const sr = list[i];
+        const ovX = Math.min(sr.rawX + sr.rawW, eff.right) - Math.max(sr.rawX, eff.left);
+        const ovY = Math.min(sr.rawY + sr.rawH, eff.bottom) - Math.max(sr.rawY, eff.top);
+        if (ovX > 1 && ovY > 1) continue;
+        list[write++] = sr;
+      }
+      if (write === list.length) return false;
+      list.length = write;
+      return true;
+    }
+
+    function recordSelectionRect(c, x, y, w, h, m, st) {
+      const raw = expandRectBounds(null, m, x, y, w, h);
+      const eff = st && st.curClip ? intersectRect(raw, st.curClip) : raw;
+      if (!eff) return false;
+      const bw = eff.right - eff.left;
+      const bh = eff.bottom - eff.top;
+      const scaleY = (c.height && c.getBoundingClientRect().height) ? c.getBoundingClientRect().height / c.height : 1;
+      const cssH = bh * scaleY;
+      const cssW = bw * scaleY;
+      if (cssW < 4 || cssH < 6 || cssH > 90) return false;
+      let list = selectionRectsMap.get(c);
+      if (!list) { list = []; selectionRectsMap.set(c, list); }
+      // Avoid exact duplicate rects
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (Math.abs(s.rawX - eff.left) < 2 && Math.abs(s.rawY - eff.top) < 2 && Math.abs(s.rawW - bw) < 2 && Math.abs(s.rawH - bh) < 2) {
+          return false;
+        }
+      }
+      list.push({ rawX: eff.left, rawY: eff.top, rawW: bw, rawH: bh });
+      return true;
+    }
+
     safePatch(proto, 'clearRect', (origClearRect) => function (x, y, w, h) {
       try {
         const c = this.canvas;
-        if (c && !isDocmaticaInternalCanvas(c) && canvasWordsMap.has(c)) {
+        if (c && !isDocmaticaInternalCanvas(c)) {
           const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-          const removed = clearBand(c, x, y, w, h, m, getCtxState(this));
-          // Debounce clear-only publishes by 55ms so intermediate cleared frames before fillText NEVER flash!
-          if (removed && c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish(55);
+          const st = getCtxState(this);
+          const selCleared = clearSelectionBand(c, x, y, w, h, m, st);
+          if (canvasWordsMap.has(c)) {
+            const removed = clearBand(c, x, y, w, h, m, st);
+            if ((removed || selCleared) && c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish(55);
+          } else if (selCleared && c.classList && c.classList.contains('kix-canvas-tile-selection')) {
+            schedulePublish(35);
+          }
         }
       } catch (_) {}
       return origClearRect.apply(this, arguments);
@@ -586,17 +666,60 @@
     safePatch(proto, 'fillRect', (origFillRect) => function (x, y, w, h) {
       try {
         const c = this.canvas;
-        if (c && !isDocmaticaInternalCanvas(c) && canvasWordsMap.has(c)) {
+        if (c && !isDocmaticaInternalCanvas(c)) {
           const gco = this.globalCompositeOperation || 'source-over';
           const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
+          const isSelCanvas = Boolean(c.classList && c.classList.contains('kix-canvas-tile-selection'));
+          const isContentCanvas = Boolean(c.classList && c.classList.contains('kix-canvas-tile-content'));
           if (gco === 'source-over' && alpha >= 0.85 && isWhiteColor(this.fillStyle)) {
             const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-            const removed = clearBand(c, x, y, w, h, m, getCtxState(this));
-            if (removed && c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish(55);
+            const st = getCtxState(this);
+            const selCleared = clearSelectionBand(c, x, y, w, h, m, st);
+            if (canvasWordsMap.has(c)) {
+              const removed = clearBand(c, x, y, w, h, m, st);
+              if ((removed || selCleared) && isContentCanvas) schedulePublish(55);
+            } else if (selCleared && isSelCanvas) {
+              schedulePublish(35);
+            }
+          } else if ((isSelCanvas && !isWhiteColor(this.fillStyle) && alpha >= 0.08) || (isContentCanvas && isBlueSelectionColor(this.fillStyle))) {
+            const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+            if (recordSelectionRect(c, x, y, w, h, m, getCtxState(this))) {
+              schedulePublish(35);
+            }
           }
         }
       } catch (_) {}
       return origFillRect.apply(this, arguments);
+    });
+
+    safePatch(proto, 'fill', (origFill) => function (arg0) {
+      try {
+        const c = this.canvas;
+        if (c && !isDocmaticaInternalCanvas(c)) {
+          const isSelCanvas = Boolean(c.classList && c.classList.contains('kix-canvas-tile-selection'));
+          const isContentCanvas = Boolean(c.classList && c.classList.contains('kix-canvas-tile-content'));
+          if ((isSelCanvas && !isWhiteColor(this.fillStyle)) || (isContentCanvas && isBlueSelectionColor(this.fillStyle))) {
+            const st = getCtxState(this);
+            let pb = null;
+            if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
+              const rawPb = path2DBoundsMap.get(arg0);
+              if (rawPb) {
+                const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+                pb = expandRectBounds(null, m, rawPb.left, rawPb.top, rawPb.right - rawPb.left, rawPb.bottom - rawPb.top);
+              }
+            } else if (st.pathBounds && !st.pathHasUntracked) {
+              pb = st.pathBounds;
+            }
+            if (pb) {
+              const id = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+              if (recordSelectionRect(c, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top, id, st)) {
+                schedulePublish(35);
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      return origFill.apply(this, arguments);
     });
 
     const okFill = safePatch(proto, 'fillText', (origFillText) => function (text, x, y, maxWidth) {
@@ -969,6 +1092,35 @@
         canvas.dataset.docmaticaUid = `dm-c-${nextCanvasUid++}`;
       }
 
+      // Collect canvas-rendered blue selection rectangles for this page tile
+      const selMap = window.__DOCMATICA_SEL_MAP__;
+      const selectionRects = [];
+      if (selMap) {
+        const addFromCanvas = (sc) => {
+          const rawList = selMap.get(sc);
+          if (!rawList || !rawList.length) return;
+          const sr = sc.getBoundingClientRect();
+          if (!sr || sr.width < 10 || sr.height < 10) return;
+          const sx = sc.width ? sr.width / sc.width : 1;
+          const sy = sc.height ? sr.height / sc.height : 1;
+          const offX = sr.left - rect.left;
+          const offY = sr.top - rect.top;
+          for (const item of rawList) {
+            selectionRects.push({
+              x: Math.round((offX + item.rawX * sx) * 10) / 10,
+              y: Math.round((offY + item.rawY * sy) * 10) / 10,
+              w: Math.round((item.rawW * sx) * 10) / 10,
+              h: Math.round((item.rawH * sy) * 10) / 10
+            });
+          }
+        };
+        addFromCanvas(canvas);
+        const tileRoot = canvas.closest('.kix-page-paginated') || canvas.parentElement;
+        if (tileRoot) {
+          tileRoot.querySelectorAll('canvas.kix-canvas-tile-selection').forEach(addFromCanvas);
+        }
+      }
+
       pages.push({
         uid: canvas.dataset.docmaticaUid,
         tileTopPx: getTileTopPx(canvas),
@@ -976,7 +1128,8 @@
         width: rect.width,
         height: rect.height,
         linePitch,
-        lines
+        lines,
+        selectionRects
       });
     }
 
@@ -1076,9 +1229,14 @@
     const outPages = [];
     const nextSigMap = new Map();
     for (const p of pages) {
-      const sig = computeLinesSig(p.lines);
+      const selSig = p.selectionRects && p.selectionRects.length
+        ? p.selectionRects.map(s => `${Math.round(s.x)},${Math.round(s.y)},${Math.round(s.w)},${Math.round(s.h)}`).join(';')
+        : '';
+      const sig = computeLinesSig(p.lines) + '@@SEL:' + selSig;
       nextSigMap.set(p.uid, sig);
       const prevSig = lastPublishedSigByUid.get(p.uid);
+      const prevLinesOnly = prevSig ? prevSig.split('@@SEL:')[0] : null;
+      const curLinesOnly = sig.split('@@SEL:')[0];
       if (!includeModel && prevSig === sig) {
         outPages.push({
           uid: p.uid,
@@ -1087,7 +1245,21 @@
           screenTop: p.screenTop,
           width: p.width,
           height: p.height,
-          linePitch: p.linePitch
+          linePitch: p.linePitch,
+          selectionRects: p.selectionRects
+        });
+      } else if (!includeModel && prevLinesOnly === curLinesOnly) {
+        // Only selection changed — publish lightweight unchanged-lines page with fresh selectionRects!
+        anyChanged = true;
+        outPages.push({
+          uid: p.uid,
+          unchanged: true,
+          tileTopPx: p.tileTopPx,
+          screenTop: p.screenTop,
+          width: p.width,
+          height: p.height,
+          linePitch: p.linePitch,
+          selectionRects: p.selectionRects
         });
       } else {
         anyChanged = true;
