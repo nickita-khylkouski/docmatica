@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.6.5';
+  const HOOK_VERSION = '3.6.6';
   if (window.__DOCMATICA_HOOK_V34__) return;
   window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
@@ -1377,6 +1377,23 @@
     bindCanvasDomObserver();
     setTimeout(publishSnapshot, 750);
   });
+
+  // Shield DocMatica's Shadow DOM blueprint modal from Google Docs' global capture/bubble
+  // keyboard & clipboard interceptors (which otherwise see e.target === #docmatica-root DIV
+  // due to Shadow DOM retargeting and steal focus to .docs-texteventtarget-iframe on first Cmd+V).
+  const MODAL_SHIELD_EVENTS = ['keydown', 'keypress', 'keyup', 'paste', 'copy', 'cut', 'beforeinput'];
+  for (let i = 0; i < MODAL_SHIELD_EVENTS.length; i++) {
+    window.addEventListener(MODAL_SHIELD_EVENTS[i], (e) => {
+      if (!document.documentElement || !document.documentElement.hasAttribute('data-docmatica-modal-open')) return;
+      const host = document.getElementById('docmatica-root');
+      if (!host) return;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+      if (e.target !== host && (!path || path.indexOf(host) === -1)) return;
+      // Let Escape and Cmd/Ctrl+Enter reach the modal's own JS handlers (which stopPropagation in bubble phase)
+      if (e.type === 'keydown' && (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey)))) return;
+      e.stopImmediatePropagation();
+    }, true);
+  }
 
   window.__DOCMATICA_HOOK__ = {
     version: HOOK_VERSION,

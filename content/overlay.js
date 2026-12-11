@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.5';
+  const VERSION = '3.6.6';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -2895,7 +2895,7 @@
 
   function handleMouseHover() {
     $hoverRoot.innerHTML = '';
-    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown || hasActiveTextSelection()) return;
+    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown || isBlueprintModalOpen() || hasActiveTextSelection()) return;
     // Cursor placement ALWAYS takes priority over mouse hover — never fight the active cursor expansion!
     if (state.activeLayout && (state.activeLayout.source === 'cursor' || state.activeLayout.source === 'cursor-replace')) {
       if (state.activeHoverKey) {
@@ -5791,7 +5791,7 @@
     logEvent('toolbar', `hidden=${nextHidden ? 1 : 0}`);
     if (nextHidden) {
       $movesPop.classList.remove('open');
-      $modalRoot.innerHTML = '';
+      closeBlueprintModal();
       $toast.classList.remove('show');
       if ($rereadPill) $rereadPill.classList.remove('show');
       clearClausePause();
@@ -6176,7 +6176,38 @@
     }
   }
 
+  function isBlueprintModalOpen() {
+    return Boolean($modalRoot && $modalRoot.childElementCount > 0);
+  }
+
+  function closeBlueprintModal() {
+    if ($modalRoot) $modalRoot.innerHTML = '';
+    try { document.documentElement.removeAttribute('data-docmatica-modal-open'); } catch (_) {}
+  }
+
   function openBlueprintModal() {
+    // Immediately clear any active hover expansion so nothing stays popped behind the modal
+    const hadHover = Boolean(state.activeHoverKey || (state.activeLayout && state.activeLayout.source === 'hover'));
+    state.activeHoverKey = null;
+    state.activeHoverKind = null;
+    state.hoverAnchorBox = null;
+    if (state.hoverEnterTimer) { clearTimeout(state.hoverEnterTimer); state.hoverEnterTimer = null; }
+    if (state.hoverLeaveTimer) { clearTimeout(state.hoverLeaveTimer); state.hoverLeaveTimer = null; }
+    $hoverRoot.innerHTML = '';
+    if (hadHover) {
+      stopExpansionAnim();
+      state.activeLayout = null;
+      state.animKey = null;
+      state.animProgress = 0;
+      state.animTarget = 0;
+      if (state.animCanvasEl && state.animCanvasEl.isConnected) {
+        const ctx = state.animCanvasEl.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, state.animCanvasEl.width, state.animCanvasEl.height);
+      }
+      renderLiveEdit();
+    }
+
+    try { document.documentElement.setAttribute('data-docmatica-modal-open', '1'); } catch (_) {}
     $modalRoot.innerHTML = `
       <div class="dm-modal-bg" id="dm-modal-bg">
         <div class="dm-modal">
@@ -6191,15 +6222,17 @@
         </div>
       </div>
     `;
+    const bg = $modalRoot.querySelector('#dm-modal-bg');
     const ta = $modalRoot.querySelector('#dm-modal-ta');
-    $modalRoot.querySelector('#dm-m-cancel').addEventListener('click', () => { $modalRoot.innerHTML = ''; });
-    $modalRoot.querySelector('#dm-modal-bg').addEventListener('click', (e) => {
-      if (e.target.id === 'dm-modal-bg') $modalRoot.innerHTML = '';
-    });
-    $modalRoot.querySelector('#dm-m-preset').addEventListener('click', () => {
-      if (Defaults?.presets?.[0]) ta.value = Defaults.presets[0].text;
-    });
-    $modalRoot.querySelector('#dm-m-apply').addEventListener('click', async () => {
+    const applyBtn = $modalRoot.querySelector('#dm-m-apply');
+
+    // Keep all modal pointer/keyboard/clipboard events isolated from Google Docs and our own hover layer
+    const stopModalBubble = (e) => { e.stopPropagation(); };
+    for (const evt of ['keydown', 'keypress', 'keyup', 'paste', 'copy', 'cut', 'beforeinput', 'input', 'mousedown', 'mouseup', 'click', 'pointerdown', 'pointerup', 'mousemove', 'wheel', 'focusin', 'contextmenu']) {
+      bg.addEventListener(evt, stopModalBubble);
+    }
+
+    const doApply = async () => {
       const txt = ta.value.trim();
       if (!txt) return;
       state.targetText = txt;
@@ -6207,12 +6240,42 @@
       state.ignoredSigs.clear();
       await Storage.set(STORAGE_KEY_IGNORED, []);
       await Storage.set(STORAGE_KEY_BP, txt);
-      $modalRoot.innerHTML = '';
+      closeBlueprintModal();
       rebuildFullBlueprint();
       requestCanvasSnapshot();
       renderCurrentMode();
       showToast('Blueprint updated ✓');
+    };
+
+    $modalRoot.querySelector('#dm-m-cancel').addEventListener('click', () => { closeBlueprintModal(); });
+    bg.addEventListener('click', (e) => {
+      if (e.target.id === 'dm-modal-bg') closeBlueprintModal();
     });
+    $modalRoot.querySelector('#dm-m-preset').addEventListener('click', () => {
+      if (Defaults?.presets?.[0]) ta.value = Defaults.presets[0].text;
+      ta.focus();
+    });
+    applyBtn.addEventListener('click', doApply);
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeBlueprintModal();
+      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        doApply();
+      }
+    });
+
+    // Focus the textarea immediately (and re-assert after button click settles) so first Cmd+V pastes right in
+    const focusTa = () => {
+      if (!ta.isConnected) return;
+      ta.focus();
+    };
+    focusTa();
+    requestAnimationFrame(focusTa);
+    setTimeout(focusTa, 35);
   }
 
   const $viewSeg = shadow.getElementById('dm-view-seg');
@@ -6297,7 +6360,7 @@
   $hideBtn.addEventListener('click', () => setHidden(true));
 
   window.addEventListener('keydown', (e) => {
-    if (state.isHidden) return;
+    if (state.isHidden || isBlueprintModalOpen()) return;
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       state.lastKeystrokeTs = Date.now();
       // Immediately yield hover to cursor on any typing/navigation key so resting mouse never causes jitter
@@ -6331,7 +6394,7 @@
   // Passive mouse hover tracking for smooth in-canvas reflow expansion
   let hoverRaf = null;
   document.addEventListener('mousemove', (e) => {
-    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
+    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown || isBlueprintModalOpen()) return;
     const movedEnough =
       Math.abs(e.clientX - state.lastMouse.x) > 1.5 ||
       Math.abs(e.clientY - state.lastMouse.y) > 1.5;
@@ -6345,7 +6408,7 @@
     });
   }, { passive: true });
   document.addEventListener('mousedown', () => {
-    if (state.isHidden) return;
+    if (state.isHidden || isBlueprintModalOpen()) return;
     state.isMouseDown = true;
     $hoverRoot.innerHTML = '';
     if (state.hoverLeaveTimer) {
@@ -6369,15 +6432,15 @@
   document.addEventListener('mouseup', () => {
     if (!state.isMouseDown) return;
     state.isMouseDown = false;
-    if (!state.isHidden) setTimeout(scheduleRender, 20);
+    if (!state.isHidden && !isBlueprintModalOpen()) setTimeout(scheduleRender, 20);
   }, true);
   let selChangeTimer = null;
   document.addEventListener('selectionchange', () => {
-    if (state.isHidden || (state.viewMode !== 'live' && state.viewMode !== 'updated') || state.isMouseDown) return;
+    if (state.isHidden || isBlueprintModalOpen() || (state.viewMode !== 'live' && state.viewMode !== 'updated') || state.isMouseDown) return;
     if (selChangeTimer) clearTimeout(selChangeTimer);
     selChangeTimer = setTimeout(() => {
       selChangeTimer = null;
-      if (!state.isHidden && !state.isMouseDown) scheduleRender();
+      if (!state.isHidden && !state.isMouseDown && !isBlueprintModalOpen()) scheduleRender();
     }, 45);
   });
 
@@ -6401,7 +6464,7 @@
     }, delayMs);
   }
   document.addEventListener('keyup', (e) => {
-    if (state.isHidden) return;
+    if (state.isHidden || isBlueprintModalOpen()) return;
     if (e.key && e.key.startsWith('Arrow')) scheduleCursorMoveRender(12);
     else scheduleCursorMoveRender(55);
   }, true);
