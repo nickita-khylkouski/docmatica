@@ -25,7 +25,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.9';
+  const VERSION = '3.6.10';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
@@ -1461,7 +1461,8 @@
           srcW: item.srcW,
           srcBaseY: item.srcBaseY,
           dstX: item.dstX,
-          dstBaseY: item.dstBaseY
+          dstBaseY: item.dstBaseY,
+          isSplitStart: Boolean(item.isSplitStart)
         });
       }
     }
@@ -1501,6 +1502,12 @@
       }
     }
 
+    // When splitting a glued word (e.g. "th|are"), the left half ends at `splitRightSlice.srcX` (caretLocalX),
+    // NOT at the unsplit glued word's right edge — otherwise the right half ("are") would never be erased!
+    const prevWordRightX = exp.splitRightSlice
+      ? (exp.splitRightSlice.srcX - 0.5)
+      : (prevSameLineWord ? (prevSameLineWord.x + prevSameLineWord.w) : null);
+
     return {
       key: exp.key,
       source: exp.source,
@@ -1509,7 +1516,7 @@
       isAdditivePrefix,
       hasLineWrap,
       firstTailSrcX: firstTailSameLine ? firstTailSameLine.srcX : null,
-      prevWordRightX: prevSameLineWord ? (prevSameLineWord.x + prevSameLineWord.w) : null,
+      prevWordRightX,
       pageUid: page.uid,
       paraIdx: exp.paraIdx ?? -1,
       canvasEl,
@@ -1683,9 +1690,10 @@
       const dBaseY = sameLine ? run.srcBaseY : run.dstBaseY;
       const alpha = sameLine ? 1 : Math.min(1, 0.25 + ease * 0.75);
 
-      const sx = Math.max(0, run.srcX - padX);
+      const leftPad = run.isSplitStart ? 0 : padX;
+      const sx = Math.max(0, run.srcX - leftPad);
       const sy = Math.max(0, run.srcBaseY - padTop);
-      const sw = Math.min(pageW - sx, run.srcW + padX * 2);
+      const sw = Math.min(pageW - sx, run.srcW + leftPad + padX);
       const sh = Math.min(pageH - sy, padTop + padBot);
       if (sw <= 0.5 || sh <= 0.5) continue;
       try {
@@ -1696,7 +1704,7 @@
           sy * srcScaleY,
           sw * srcScaleX,
           sh * srcScaleY,
-          dx - padX,
+          dx - leftPad,
           dBaseY - padTop,
           sw,
           sh
@@ -3538,6 +3546,20 @@
         }
       } else if (sp.type === 'insert' || sp.type === 'suffix' || sp.type === 'prefix' || sp.type === 'join') {
         const slot = sp.slot;
+        // Suppress any marker belonging to the active cursor-expanded word or glued-word split
+        // (prevents stray '+' ticks from floating over expanded ghost text when splitWord's right half is wide!)
+        if (activeLayout && activeLayout.source === 'cursor') {
+          if (
+            isActiveTypingWord(sp.wordStart) ||
+            isSkippedCursorWord(sp.wordStart) ||
+            (sp.wordEnd >= 0 && isSkippedCursorWord(sp.wordEnd)) ||
+            (sp.type === 'insert' && (
+              (ghostPlan?.skipWordIdx >= 0 && (slot === ghostPlan.skipWordIdx || slot === ghostPlan.skipWordIdx + 1)) ||
+              (ghostPlan?.activeTypingWordIdx >= 0 && slot === ghostPlan.activeTypingWordIdx + 1) ||
+              (typeof ghostPlan?.origCursorSlot === 'number' && slot === ghostPlan.origCursorSlot)
+            ))
+          ) continue;
+        }
         if (sp.type === 'insert' && missingGapSlots.has(slot)) {
           const prevTargetIdx = slot > 0 ? wordTargetIdx[slot - 1] : -1;
           const prevParaIdx = prevTargetIdx >= 0 ? targetTokens[prevTargetIdx].paraIdx : -1;
@@ -4145,7 +4167,7 @@
         const wLeft = w.x;
         const wRight = w.x + w.w;
         const rightTol = Math.min(3.5, Math.max(2.0, w.w * 0.22));
-        const leftTol = Math.min(3.2, Math.max(1.8, w.w * 0.22));
+        const leftTol = Math.min(2.6, Math.max(1.6, w.w * 0.18));
         if (localCursorX >= wRight - rightTol) {
           cursorSlot = i + 1;
           touchedWord = (localCursorX - wRight) <= 2.5;
@@ -4162,28 +4184,34 @@
       }
     }
 
+    const origCursorSlot = cursorSlot;
+
     // If caret sits strictly inside an ALREADY MATCHED or IGNORED word (e.g. "emoti|onally"), never paint
     // the following slot's ghost text on top of the right half of that word!
     if (splitWordIdx >= 0 && (alignment.wordStates[splitWordIdx] === 'matched' || ignoredWordIdxSet.has(splitWordIdx))) {
       return null;
     }
 
-    // Virtual cursor-split when caret sits strictly inside a glued word (e.g. "value|Alternatively,")
+    // Virtual cursor-split when caret sits strictly inside a glued word (e.g. "value|Alternatively,", "th|are")
     let evalWords = words;
     let evalAlignment = alignment;
+    let splitRightTxt = '';
     if (splitWordIdx >= 0 && alignment.wordStates[splitWordIdx] === 'wrong') {
       const sw = words[splitWordIdx];
       const relX = localCursorX - sw.x;
-      measureCtx.font = sw.font || hitLine.line.font || '15px Arial';
+      const swFont = sw.font || hitLine.line.font || '15px Arial';
+      const rawTotalW = measureTextCached(swFont, sw.text);
+      const charScale = rawTotalW > 0 ? sw.w / rawTotalW : 1;
       let bestK = 0, bestDiff = Infinity;
       for (let k = 1; k < sw.text.length; k++) {
-        const pw = measureCtx.measureText(sw.text.slice(0, k)).width;
+        const pw = measureTextCached(swFont, sw.text.slice(0, k)) * charScale;
         const d = Math.abs(pw - relX);
         if (d < bestDiff) { bestDiff = d; bestK = k; }
       }
       const leftTxt = sw.text.slice(0, bestK);
       const rightTxt = sw.text.slice(bestK);
       if (leftTxt && rightTxt) {
+        splitRightTxt = rightTxt;
         const makeVirtWord = (txt) => ({
           ...sw,
           text: txt,
@@ -4407,13 +4435,14 @@
       if (remW > 2) {
         splitRightSlice = {
           word: null,
-          text: sw.text,
+          text: splitRightTxt || sw.text,
           srcX: caretLocalX,
           srcY: sw.y,
           srcBaseY: sw.baseY || sw.fl.line.baseY,
           srcW: remW,
           srcH: sw.h,
-          fl: sw.fl
+          fl: sw.fl,
+          isSplitStart: true
         };
       }
     }
@@ -4427,6 +4456,7 @@
       prefixTrim: ghost.prefixTrim || 0,
       needsLeadingSpace: !ghost.noLeadingSpace,
       caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
+      origCursorSlot,
       skipWordIdx,
       activeTypingWordIdx,
       debugInfo,
