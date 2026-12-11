@@ -1,13 +1,19 @@
 /**
- * DocMatica v3.1 — Clean Litematica-Style Schematic Overlay & In-Canvas Reflow Compositor
+ * DocMatica v3.2 — Clean Litematica-Style Schematic Overlay, In-Canvas Reflow & Reflective Pacing
  *
- * Designed from first principles for effortless human editing on Google Docs:
+ * Designed from first principles for calm, effortless human drafting on Google Docs:
  *  - Zero-regex semi-global stream-DP alignment across pages (`engine/diff-engine.js`)
  *  - True in-canvas reflow expansion on hover & typing:
  *      • Hover over any replace (`›`), insert/suffix (`+`), or missing-paragraph gap — or type
  *        at your blinking cursor — and the target text unfolds directly inside Google Docs'
  *        `<canvas>`, blitting following words (preserving native italics, bold, kerning, and
  *        comment highlights) and shifting lower paragraphs & markers in 60fps lockstep.
+ *  - Reflective Pacing (toggleable via `Pace` / `Alt+P`, Natural / Balanced cadence):
+ *      • Clause-by-clause reveal horizon (~4-8 words / natural clause) with a subtle inline
+ *        circular thinking-pause countdown ring between phrases and sentences (click or `Alt+Space`
+ *        to skip early).
+ *      • Quiet paragraph reread checkpoint (~8-15s review beat) after completing a paragraph.
+ *      • Subtle monochrome cadence indicator dot in the toolbar reflecting your live drafting rhythm.
  *  - Distinct, clutter-free visual grammar:
  *      • Pure delete = red strikethrough (+ hover `Delete` pill)
  *      • Replace     = red strikethrough + dotted blue underline + blue `›` pip
@@ -34,8 +40,10 @@
   }
 
   const DOC_ID = getDocId();
+  const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_HIDDEN = `docmatica_hidden_${DOC_ID}`;
+  const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
 
   const Storage = {
     async get(key) {
@@ -94,7 +102,35 @@
     animRaf: null,
     activeLayout: null,
     animCanvasEl: null,
-    animBindings: []
+    animBindings: [],
+    pace: {
+      enabled: true,
+      horizonParaIdx: -1,
+      horizonStartTokenIdx: -1,
+      horizonEndTokenIdx: -1,
+      horizonBoundaryKind: 'clause',
+      pauseUntilTs: 0,
+      pauseDurationMs: 0,
+      pauseKind: '',
+      pauseLabel: '',
+      pauseFromTokenIdx: -1,
+      pauseTimer: null,
+      pauseRaf: null,
+      rereadParaIdx: -1,
+      rereadParaLabel: '',
+      rereadUntilTs: 0,
+      rereadDurationMs: 0,
+      rereadTimer: null,
+      prevParaDoneSet: new Set(),
+      paraWasIncompleteSet: new Set(),
+      keystrokeTimes: [],
+      burstStartTs: 0,
+      lastTypingTs: 0,
+      cadenceState: 'idle',
+      activeRingProgress: null,
+      activeRingSec: null,
+      activeBeat: null
+    }
   };
 
   function sendToMain(type) {
@@ -736,6 +772,192 @@
       z-index: 60;
     }
     #dm-toast.show { opacity: 1; }
+
+    /* === REFLECTIVE PACING: CADENCE DOT, INLINE THINKING RING & REREAD CHECKPOINT === */
+    @keyframes dm-breathe {
+      0%, 100% { transform: scale(0.90); opacity: 0.72; }
+      50%      { transform: scale(1.12); opacity: 1; }
+    }
+    .dm-pill-btn.pace-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px 3px 6px;
+    }
+    .dm-cadence-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #737370;
+      transition: background 240ms ease, box-shadow 240ms ease, opacity 240ms ease;
+    }
+    .dm-cadence-dot.off {
+      background: #c4c4be;
+      opacity: 0.7;
+      animation: none;
+    }
+    .dm-cadence-dot.idle {
+      background: #737370;
+      animation: dm-breathe 3.8s ease-in-out infinite;
+    }
+    .dm-cadence-dot.steady {
+      background: #16a34a;
+      box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.14);
+      animation: dm-breathe 2.4s ease-in-out infinite;
+    }
+    .dm-cadence-dot.pause {
+      background: #2563eb;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+      animation: dm-breathe 1.8s ease-in-out infinite;
+    }
+    .dm-cadence-dot.fast {
+      background: #d97706;
+      box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.20);
+      animation: dm-breathe 1.4s ease-in-out infinite;
+    }
+    .dm-pill-btn.pace-btn.active .dm-cadence-dot.idle {
+      background: #d4d4d0;
+    }
+    .dm-pill-btn.pace-btn.active .dm-cadence-dot.steady {
+      background: #4ade80;
+      box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.22);
+    }
+    .dm-pill-btn.pace-btn.active .dm-cadence-dot.pause {
+      background: #60a5fa;
+      box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.24);
+    }
+    .dm-pill-btn.pace-btn.active .dm-cadence-dot.fast {
+      background: #fbbf24;
+      box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.28);
+    }
+
+    .dm-pace-ring {
+      position: fixed;
+      height: 22px;
+      padding: 0 8px 0 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid var(--dm-rule);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.08);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+      color: var(--dm-graphite);
+      font-variant-numeric: tabular-nums;
+      pointer-events: auto;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      z-index: 25;
+      transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+    }
+    .dm-pace-ring:hover {
+      border-color: #a8a8a3;
+      background: #ffffff;
+      color: #000000;
+    }
+    .dm-pace-ring svg {
+      width: 14px;
+      height: 14px;
+      transform: rotate(-90deg);
+      flex-shrink: 0;
+    }
+    .dm-pace-ring .dm-ring-track {
+      fill: none;
+      stroke: #e4e4df;
+      stroke-width: 2;
+    }
+    .dm-pace-ring .dm-ring-arc {
+      fill: none;
+      stroke: #18181b;
+      stroke-width: 2;
+      stroke-linecap: round;
+    }
+    .dm-pace-ring.is-reread .dm-ring-arc {
+      stroke: #2563eb;
+    }
+    .dm-pace-ring-sec {
+      color: var(--dm-ink);
+      font-weight: 600;
+      min-width: 16px;
+      text-align: right;
+    }
+
+    #dm-reread-pill {
+      position: fixed;
+      top: 48px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-4px);
+      display: none;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 6px 4px 8px;
+      background: rgba(255, 255, 255, 0.97);
+      color: var(--dm-ink);
+      border: 1px solid var(--dm-rule);
+      border-radius: 999px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 20px rgba(0, 0, 0, 0.08);
+      font-size: 11.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      pointer-events: auto;
+      user-select: none;
+      z-index: 29;
+      opacity: 0;
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+    #dm-reread-pill.show {
+      display: inline-flex;
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    #dm-reread-pill svg {
+      width: 15px;
+      height: 15px;
+      transform: rotate(-90deg);
+      flex-shrink: 0;
+    }
+    #dm-reread-pill .dm-ring-track {
+      fill: none;
+      stroke: #e4e4df;
+      stroke-width: 2;
+    }
+    #dm-reread-pill .dm-ring-arc {
+      fill: none;
+      stroke: #2563eb;
+      stroke-width: 2;
+      stroke-linecap: round;
+    }
+    .dm-reread-text {
+      color: var(--dm-graphite);
+      white-space: nowrap;
+    }
+    .dm-reread-sec {
+      color: var(--dm-ink);
+      font-weight: 600;
+      min-width: 20px;
+      text-align: right;
+    }
+    .dm-reread-skip {
+      border: 1px solid var(--dm-rule-light);
+      background: var(--dm-paper-subtle);
+      color: var(--dm-graphite);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .dm-reread-skip:hover {
+      background: var(--dm-ink);
+      color: var(--dm-paper);
+      border-color: var(--dm-ink);
+    }
   `;
 
   shadow.innerHTML = `
@@ -760,10 +982,23 @@
       <div class="dm-div"></div>
       <button class="dm-pill-btn next-btn" id="dm-next-btn" title="Jump to next edit (Alt+N)">Next</button>
       <button class="dm-pill-btn" id="dm-hints-btn" title="Show inline tags above edits">Tags</button>
+      <button class="dm-pill-btn pace-btn active" id="dm-pace-btn" title="Reflective pacing ON — Natural cadence (Alt+P)">
+        <span class="dm-cadence-dot idle" id="dm-cadence-dot"></span>
+        <span>Pace</span>
+      </button>
       <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
       <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
       <div class="dm-div"></div>
       <button class="dm-hide-btn" id="dm-hide-btn" title="Hide toolbar &amp; overlay (reopen via Tools → Diagram)" aria-label="Hide">&times;</button>
+    </div>
+    <div id="dm-reread-pill" role="status" aria-live="polite">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle class="dm-ring-track" cx="8" cy="8" r="5.5"></circle>
+        <circle class="dm-ring-arc" id="dm-reread-arc" cx="8" cy="8" r="5.5" stroke-dasharray="34.558" stroke-dashoffset="0"></circle>
+      </svg>
+      <span class="dm-reread-text" id="dm-reread-text">Reread paragraph · check flow</span>
+      <span class="dm-reread-sec" id="dm-reread-sec">12s</span>
+      <button class="dm-reread-skip" id="dm-reread-skip" title="Continue now (Alt+Space)">Skip</button>
     </div>
     <div id="dm-moves-pop"></div>
     <div id="dm-modal-root"></div>
@@ -779,6 +1014,13 @@
   const $pct = shadow.getElementById('dm-pct');
   const $nextBtn = shadow.getElementById('dm-next-btn');
   const $hintsBtn = shadow.getElementById('dm-hints-btn');
+  const $paceBtn = shadow.getElementById('dm-pace-btn');
+  const $cadenceDot = shadow.getElementById('dm-cadence-dot');
+  const $rereadPill = shadow.getElementById('dm-reread-pill');
+  const $rereadArc = shadow.getElementById('dm-reread-arc');
+  const $rereadText = shadow.getElementById('dm-reread-text');
+  const $rereadSec = shadow.getElementById('dm-reread-sec');
+  const $rereadSkip = shadow.getElementById('dm-reread-skip');
   const $movesBtn = shadow.getElementById('dm-moves-btn');
   const $movesPop = shadow.getElementById('dm-moves-pop');
   const $modalRoot = shadow.getElementById('dm-modal-root');
@@ -794,7 +1036,7 @@
   const SCROLL_CSS = CSS
     .replace(/#dm-live-layer\s*\{[\s\S]*?\}/, '#dm-scroll-live { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; }')
     .replace(/#dm-fx-layer\s*\{[\s\S]*?\}/, '#dm-scroll-fx { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: 26; }')
-    .replace(/(\.dm-(?:del-box|del-hover-pill|ins-tick|interline|expand-canvas|done-pop|focus-ring|p-badge)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
+    .replace(/(\.dm-(?:del-box|del-hover-pill|ins-tick|interline|expand-canvas|done-pop|focus-ring|p-badge|pace-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
 
   let scrollHost = null;
   let scrollShadow = null;
@@ -1179,6 +1421,605 @@
     return best;
   }
 
+  // =========================================================================
+  // REFLECTIVE PACING ENGINE (Natural / Balanced Cadence)
+  //   1. Clause-by-clause reveal horizon (~4-8 words / natural clause)
+  //   2. Subtle inline circular thinking-pause countdown ring between phrases
+  //   3. Quiet paragraph reread checkpoint (~8-15s) after finishing a paragraph
+  //   4. Subtle breathing cadence dot in the toolbar reflecting live rhythm
+  // =========================================================================
+
+  const PACE_RING_CIRCUMFERENCE = 2 * Math.PI * 5.5; // ~34.558
+  const CLAUSE_BREAK_BEFORE = new Set([
+    'and', 'or', 'but', 'because', 'which', 'that', 'while', 'where', 'when',
+    'since', 'although', 'though', 'whereas', 'so', 'yet', 'however', 'therefore',
+    'in', 'for', 'with', 'from', 'by', 'through', 'as', 'than', 'like', 'into',
+    'without', 'despite', 'unlike', 'before', 'after', 'during', 'between'
+  ]);
+  const DANGLING_END_WORDS = new Set([
+    'a', 'an', 'the', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from',
+    'my', 'its', 'our', 'your', 'their', 'his', 'her', 'this', 'that', 'these',
+    'those', 'and', 'or', 'but', 'as', 'is', 'are', 'was', 'were', 'be'
+  ]);
+
+  function pickClauseHorizon(tokens) {
+    const n = tokens ? tokens.length : 0;
+    if (n <= 0) return { endPos: -1, boundaryKind: 'phrase' };
+    if (n <= 5) {
+      const last = tokens[n - 1];
+      const lastRaw = typeof last === 'string' ? last : (last.raw || '');
+      const isSent = (typeof last === 'object' && last.endsSent) || /[.!?]["')\]]*$/.test(lastRaw);
+      return { endPos: n - 1, boundaryKind: isSent ? 'sentence' : 'clause' };
+    }
+
+    const maxScan = Math.min(n - 1, 9);
+    for (let i = 0; i <= maxScan; i++) {
+      const tk = tokens[i];
+      const raw = typeof tk === 'string' ? tk : (tk.raw || '');
+      const isSent = (typeof tk === 'object' && tk.endsSent) || /[.!?]["')\]]*$/.test(raw);
+      if (isSent && (i >= 1 || n === 1)) {
+        return { endPos: i, boundaryKind: 'sentence' };
+      }
+      if (/[,;:]["')\]]*$/.test(raw) && i >= 2) {
+        if (n - 1 - i <= 2) {
+          const tailRaw = typeof tokens[n - 1] === 'string' ? tokens[n - 1] : (tokens[n - 1].raw || '');
+          return { endPos: n - 1, boundaryKind: /[.!?]["')\]]*$/.test(tailRaw) ? 'sentence' : 'clause' };
+        }
+        return { endPos: i, boundaryKind: 'clause' };
+      }
+    }
+
+    // No explicit punctuation within 10 words: break cleanly before a natural connector (words 4..8)
+    for (let i = 4; i <= Math.min(n - 2, 8); i++) {
+      const tk = tokens[i];
+      const loose = typeof tk === 'object' && tk.loose
+        ? tk.loose
+        : String(tk || '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+      if (CLAUSE_BREAK_BEFORE.has(loose)) {
+        let endPos = i - 1;
+        if (n - 1 - endPos <= 2) endPos = n - 1;
+        return { endPos, boundaryKind: 'phrase' };
+      }
+    }
+
+    // Deterministic gentle variance (5..7 words) anchored on first token idx so re-renders never jitter
+    const seed = typeof tokens[0] === 'object' && typeof tokens[0].idx === 'number' ? tokens[0].idx : 0;
+    let endPos = Math.min(n - 1, 5 + (Math.abs(seed * 7 + 3) % 3));
+    const endLoose = typeof tokens[endPos] === 'object' && tokens[endPos].loose
+      ? tokens[endPos].loose
+      : String(tokens[endPos] || '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+    if (DANGLING_END_WORDS.has(endLoose) && endPos + 1 < n) {
+      endPos += 1;
+    }
+    if (n - 1 - endPos <= 2) endPos = n - 1;
+    const endRaw = typeof tokens[endPos] === 'string' ? tokens[endPos] : (tokens[endPos].raw || '');
+    return { endPos, boundaryKind: /[.!?]["')\]]*$/.test(endRaw) ? 'sentence' : 'phrase' };
+  }
+
+  function computePauseDurationMs(boundaryKind, cadenceState) {
+    let base, jitter;
+    if (boundaryKind === 'sentence') {
+      base = 4600;
+      jitter = 1900; // ~4.6-6.5s natural breath between sentences
+    } else if (boundaryKind === 'clause') {
+      base = 3400;
+      jitter = 1700; // ~3.4-5.1s at commas/clauses
+    } else {
+      base = 2800;
+      jitter = 1400; // ~2.8-4.2s between longer phrases
+    }
+    if (cadenceState === 'fast') base += 650;
+    return Math.round(base + Math.random() * jitter);
+  }
+
+  function computeRereadDurationMs(wordCount) {
+    const scaled = 8500 + Math.min(4000, Math.max(0, (wordCount || 40) * 28));
+    return Math.round(scaled + Math.random() * 2000); // ~8.5-14.5s natural reread beat
+  }
+
+  function clearClausePause(preserveFromIdx = false) {
+    const p = state.pace;
+    if (p.pauseTimer) {
+      clearTimeout(p.pauseTimer);
+      p.pauseTimer = null;
+    }
+    p.pauseUntilTs = 0;
+    p.pauseDurationMs = 0;
+    p.pauseKind = '';
+    p.pauseLabel = '';
+    if (!preserveFromIdx) p.pauseFromTokenIdx = -1;
+    p.activeBeat = null;
+    p.activeRingProgress = null;
+    p.activeRingSec = null;
+    stopPaceAnimationLoopIfIdle();
+  }
+
+  function clearRereadBeat() {
+    const p = state.pace;
+    if (p.rereadTimer) {
+      clearTimeout(p.rereadTimer);
+      p.rereadTimer = null;
+    }
+    p.rereadParaIdx = -1;
+    p.rereadParaLabel = '';
+    p.rereadUntilTs = 0;
+    p.rereadDurationMs = 0;
+    if ($rereadPill) $rereadPill.classList.remove('show');
+    stopPaceAnimationLoopIfIdle();
+  }
+
+  function stopPaceAnimationLoopIfIdle() {
+    const p = state.pace;
+    const now = Date.now();
+    const hasClause = p.pauseUntilTs > now;
+    const hasReread = p.rereadUntilTs > now;
+    if (!hasClause && !hasReread && p.pauseRaf) {
+      cancelAnimationFrame(p.pauseRaf);
+      p.pauseRaf = null;
+    }
+  }
+
+  function tickPaceRings() {
+    const p = state.pace;
+    const now = Date.now();
+    if (state.isHidden || state.viewMode !== 'live' || !p.enabled) {
+      p.pauseRaf = null;
+      if ($rereadPill) $rereadPill.classList.remove('show');
+      return;
+    }
+
+    let keepRunning = false;
+
+    // 1. Update floating paragraph reread checkpoint pill
+    if (p.rereadUntilTs > now && p.rereadDurationMs > 0) {
+      keepRunning = true;
+      const remMs = Math.max(0, p.rereadUntilTs - now);
+      const frac = Math.min(1, remMs / p.rereadDurationMs);
+      if ($rereadArc) {
+        $rereadArc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - frac)).toFixed(2));
+      }
+      if ($rereadSec) {
+        $rereadSec.textContent = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
+      }
+      if ($rereadPill && !$rereadPill.classList.contains('show')) {
+        $rereadPill.classList.add('show');
+      }
+    } else if ($rereadPill && $rereadPill.classList.contains('show')) {
+      $rereadPill.classList.remove('show');
+    }
+
+    // 2. Update active inline thinking/reread countdown ring beside caret
+    if (p.activeBeat && p.activeBeat.untilTs > now && p.activeBeat.durationMs > 0) {
+      keepRunning = true;
+      const remMs = Math.max(0, p.activeBeat.untilTs - now);
+      const frac = Math.min(1, remMs / p.activeBeat.durationMs);
+      if (p.activeRingProgress && p.activeRingProgress.isConnected) {
+        p.activeRingProgress.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - frac)).toFixed(2));
+      }
+      if (p.activeRingSec && p.activeRingSec.isConnected) {
+        p.activeRingSec.textContent = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
+      }
+    }
+
+    if (keepRunning) {
+      p.pauseRaf = requestAnimationFrame(tickPaceRings);
+    } else {
+      p.pauseRaf = null;
+    }
+  }
+
+  function ensurePaceAnimationLoop() {
+    if (!state.pace.pauseRaf && !state.isHidden && state.viewMode === 'live' && state.pace.enabled) {
+      state.pace.pauseRaf = requestAnimationFrame(tickPaceRings);
+    }
+  }
+
+  function startClausePause(boundaryKind, fromTokenIdx) {
+    const p = state.pace;
+    if (p.pauseTimer) clearTimeout(p.pauseTimer);
+    const dur = computePauseDurationMs(boundaryKind, p.cadenceState);
+    p.pauseDurationMs = dur;
+    p.pauseUntilTs = Date.now() + dur;
+    p.pauseKind = boundaryKind === 'sentence' ? 'sentence' : 'clause';
+    p.pauseLabel = boundaryKind === 'sentence' ? 'Pause' : 'Think';
+    p.pauseFromTokenIdx = fromTokenIdx;
+    p.pauseTimer = setTimeout(() => {
+      p.pauseTimer = null;
+      p.pauseUntilTs = 0;
+      p.pauseDurationMs = 0;
+      p.pauseKind = '';
+      p.pauseLabel = '';
+      p.activeBeat = null;
+      updateCadenceIndicator();
+      if (!state.isHidden && state.viewMode === 'live') {
+        scheduleRender();
+      }
+    }, dur + 20);
+    updateCadenceIndicator();
+    ensurePaceAnimationLoop();
+  }
+
+  function startParagraphRereadBeat(targetPara) {
+    const p = state.pace;
+    if (!p.enabled || !targetPara) return;
+    if (p.rereadTimer) clearTimeout(p.rereadTimer);
+    const dur = computeRereadDurationMs(targetPara.tokenCount);
+    p.rereadParaIdx = targetPara.idx;
+    p.rereadParaLabel = targetPara.label || 'paragraph';
+    p.rereadDurationMs = dur;
+    p.rereadUntilTs = Date.now() + dur;
+    if ($rereadText) {
+      $rereadText.textContent = `Reread ${p.rereadParaLabel} · check flow`;
+    }
+    if ($rereadSec) {
+      $rereadSec.textContent = `${Math.ceil(dur / 1000)}s`;
+    }
+    if ($rereadArc) {
+      $rereadArc.setAttribute('stroke-dashoffset', '0');
+    }
+    if ($rereadPill && !state.isHidden && state.viewMode === 'live') {
+      $rereadPill.classList.add('show');
+    }
+    p.rereadTimer = setTimeout(() => {
+      clearRereadBeat();
+      updateCadenceIndicator();
+      if (!state.isHidden && state.viewMode === 'live') {
+        scheduleRender();
+      }
+    }, dur + 20);
+    updateCadenceIndicator();
+    ensurePaceAnimationLoop();
+  }
+
+  function skipActivePaceBeat(silent = false) {
+    const p = state.pace;
+    const now = Date.now();
+    const hadAny = p.pauseUntilTs > now || p.rereadUntilTs > now;
+    if (!hadAny) return false;
+    clearClausePause(true);
+    clearRereadBeat();
+    updateCadenceIndicator();
+    if (!silent && !state.isHidden && state.viewMode === 'live') {
+      scheduleRender();
+    }
+    return true;
+  }
+
+  function setPaceEnabled(enabled, persist = true) {
+    const next = Boolean(enabled);
+    state.pace.enabled = next;
+    if (!next) {
+      clearClausePause();
+      clearRereadBeat();
+      state.pace.horizonParaIdx = -1;
+      state.pace.horizonStartTokenIdx = -1;
+      state.pace.horizonEndTokenIdx = -1;
+    }
+    if ($paceBtn) {
+      $paceBtn.classList.toggle('active', next);
+    }
+    updateCadenceIndicator();
+    if (persist) {
+      Storage.set(STORAGE_KEY_PACE, next);
+    }
+    if (!state.isHidden && state.viewMode === 'live') {
+      renderLiveEdit();
+    }
+  }
+
+  function recordTypingKeystroke(e) {
+    if (!e || e.altKey || e.ctrlKey || e.metaKey) return;
+    const isTypingKey =
+      (e.key && e.key.length === 1) ||
+      e.key === 'Backspace' ||
+      e.key === 'Delete' ||
+      e.key === 'Enter';
+    if (!isTypingKey) return;
+    const p = state.pace;
+    const now = Date.now();
+    if (!p.lastTypingTs || now - p.lastTypingTs >= 3200) {
+      p.burstStartTs = now;
+    }
+    p.lastTypingTs = now;
+    p.keystrokeTimes.push(now);
+    const cutoff = now - 15000;
+    while (p.keystrokeTimes.length > 0 && p.keystrokeTimes[0] < cutoff) {
+      p.keystrokeTimes.shift();
+    }
+    updateCadenceIndicator();
+  }
+
+  function updateCadenceIndicator() {
+    if (!$cadenceDot || !$paceBtn) return;
+    const p = state.pace;
+    const now = Date.now();
+    const cutoff = now - 15000;
+    while (p.keystrokeTimes.length > 0 && p.keystrokeTimes[0] < cutoff) {
+      p.keystrokeTimes.shift();
+    }
+
+    let nextState = 'idle';
+    let title = 'Reflective pacing ON — Natural cadence (Alt+P)';
+    if (!p.enabled) {
+      nextState = 'off';
+      title = 'Reflective pacing OFF — click or press Alt+P to enable';
+    } else if (p.rereadUntilTs > now) {
+      nextState = 'pause';
+      const sec = Math.max(1, Math.ceil((p.rereadUntilTs - now) / 1000));
+      title = `Reread checkpoint (${sec}s) — click Pace to toggle (Alt+P)`;
+    } else if (p.pauseUntilTs > now) {
+      nextState = 'pause';
+      const sec = Math.max(1, Math.ceil((p.pauseUntilTs - now) / 1000));
+      title = `Thinking beat (${sec}s) — click Pace to toggle (Alt+P)`;
+    } else if (p.lastTypingTs && now - p.lastTypingTs < 3200) {
+      const burstMs = p.burstStartTs ? (now - p.burstStartTs) : 0;
+      const windowSpanSec = p.keystrokeTimes.length >= 2
+        ? Math.max(4, (now - p.keystrokeTimes[0]) / 1000)
+        : 15;
+      const charsPerSec = p.keystrokeTimes.length / windowSpanSec;
+      const approxWpm = (charsPerSec * 60) / 5;
+      if (burstMs >= 22000 || (burstMs >= 12000 && approxWpm >= 105)) {
+        nextState = 'fast';
+        title = 'Long uninterrupted burst — take a brief thinking pause (Alt+P to toggle)';
+      } else {
+        nextState = 'steady';
+        title = 'Reflective pacing ON — steady drafting rhythm (Alt+P)';
+      }
+    } else {
+      nextState = 'idle';
+      p.burstStartTs = 0;
+      title = 'Reflective pacing ON — resting / thinking beat (Alt+P)';
+    }
+
+    p.cadenceState = nextState;
+    $cadenceDot.className = `dm-cadence-dot ${nextState}`;
+    $paceBtn.title = title;
+  }
+
+  function trackParagraphCompletionsForReread(stream) {
+    const p = state.pace;
+    const now = Date.now();
+    for (const gap of (stream.missingGaps || [])) {
+      if (gap.targetPara && gap.targetPara.tokenCount >= 4) {
+        p.paraWasIncompleteSet.add(gap.targetPara.idx);
+        p.prevParaDoneSet.delete(gap.targetPara.idx);
+      }
+    }
+    for (const ps of (stream.paraStatuses || [])) {
+      const tp = ps.targetPara;
+      if (!tp || tp.tokenCount < 4) continue;
+      if (!ps.isDone) {
+        p.paraWasIncompleteSet.add(tp.idx);
+        p.prevParaDoneSet.delete(tp.idx);
+      } else {
+        const justFinished =
+          p.enabled &&
+          p.paraWasIncompleteSet.has(tp.idx) &&
+          !p.prevParaDoneSet.has(tp.idx) &&
+          p.lastTypingTs > 0 &&
+          now - p.lastTypingTs < 12000;
+        p.prevParaDoneSet.add(tp.idx);
+        p.paraWasIncompleteSet.delete(tp.idx);
+        if (justFinished) {
+          clearClausePause();
+          startParagraphRereadBeat(tp);
+        }
+      }
+    }
+  }
+
+  function buildSlicedGhostText(tokens, cutIdx, prefixTrim, needsLeadingSpace) {
+    const slice = tokens.slice(0, cutIdx + 1);
+    const words = slice.map(t => typeof t === 'string' ? t : t.raw);
+    let txt = words.join(' ');
+    if (prefixTrim > 0) txt = txt.slice(prefixTrim);
+    if (needsLeadingSpace && txt && !txt.startsWith(' ')) txt = ' ' + txt;
+    return txt;
+  }
+
+  function applyReflectivePacing(ghostPlan) {
+    const p = state.pace;
+    if (!p.enabled || !ghostPlan || ghostPlan.mode !== 'inline' || !ghostPlan.expansionReq) {
+      p.activeBeat = null;
+      return null;
+    }
+    const tokens = ghostPlan.ghostTokens;
+    if (!tokens || !tokens.length) {
+      p.activeBeat = null;
+      return null;
+    }
+
+    const now = Date.now();
+    const paraIdx = ghostPlan.paraIdx;
+    const firstTok = tokens[0];
+    const firstIdx = typeof firstTok === 'object' && typeof firstTok.idx === 'number' ? firstTok.idx : -1;
+    if (firstIdx < 0) {
+      p.activeBeat = null;
+      return null;
+    }
+
+    // 1. If a paragraph reread checkpoint is active and user moved to a different paragraph,
+    //    gently hold back the next paragraph behind a clickable inline reread ring!
+    if (p.rereadUntilTs > now && paraIdx !== p.rereadParaIdx) {
+      const beat = {
+        kind: 'reread',
+        label: 'Reread',
+        untilTs: p.rereadUntilTs,
+        durationMs: p.rereadDurationMs,
+        caretPos: ghostPlan.caretPos
+      };
+      p.activeBeat = beat;
+      ensurePaceAnimationLoop();
+      return beat;
+    }
+
+    // 2. Moved cursor to a new paragraph or jumped outside current clause window -> reveal fresh first clause immediately
+    const movedElsewhere =
+      p.horizonParaIdx !== paraIdx ||
+      p.horizonEndTokenIdx < 0 ||
+      firstIdx < p.horizonStartTokenIdx - 2 ||
+      firstIdx > p.horizonEndTokenIdx + 4;
+
+    if (movedElsewhere) {
+      clearClausePause();
+      const { endPos, boundaryKind } = pickClauseHorizon(tokens);
+      const endTok = tokens[Math.max(0, endPos)];
+      p.horizonParaIdx = paraIdx;
+      p.horizonStartTokenIdx = firstIdx;
+      p.horizonEndTokenIdx = endTok.idx;
+      p.horizonBoundaryKind = boundaryKind;
+      ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
+        tokens,
+        endPos,
+        ghostPlan.prefixTrim || 0,
+        Boolean(ghostPlan.needsLeadingSpace)
+      );
+      ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
+      return null;
+    }
+
+    // 3. Currently inside a thinking pause beat between clauses
+    if (p.pauseUntilTs > now) {
+      // If the user kept typing ahead on their own (>= 2 words past pause anchor), unlock seamlessly
+      if (p.pauseFromTokenIdx >= 0 && firstIdx >= p.pauseFromTokenIdx + 2) {
+        clearClausePause();
+        const { endPos, boundaryKind } = pickClauseHorizon(tokens);
+        p.horizonStartTokenIdx = firstIdx;
+        p.horizonEndTokenIdx = tokens[Math.max(0, endPos)].idx;
+        p.horizonBoundaryKind = boundaryKind;
+        ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
+          tokens,
+          endPos,
+          ghostPlan.prefixTrim || 0,
+          Boolean(ghostPlan.needsLeadingSpace)
+        );
+        ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
+        return null;
+      }
+      const beat = {
+        kind: p.pauseKind || 'clause',
+        label: p.pauseLabel || 'Think',
+        untilTs: p.pauseUntilTs,
+        durationMs: p.pauseDurationMs,
+        caretPos: ghostPlan.caretPos
+      };
+      p.activeBeat = beat;
+      ensurePaceAnimationLoop();
+      return beat;
+    }
+
+    // 4. User just finished typing the last word of the revealed clause and more tokens follow in this paragraph
+    if (firstIdx > p.horizonEndTokenIdx) {
+      const typedEnough = (p.horizonEndTokenIdx - p.horizonStartTokenIdx) >= 1 || p.horizonBoundaryKind === 'sentence';
+      const typedRecently = p.lastTypingTs > 0 && (now - p.lastTypingTs) < 10000;
+      const wasJustPausedHere = p.pauseFromTokenIdx === firstIdx;
+
+      if (typedEnough && typedRecently && !wasJustPausedHere) {
+        startClausePause(p.horizonBoundaryKind, firstIdx);
+        const beat = {
+          kind: p.pauseKind || 'clause',
+          label: p.pauseLabel || 'Think',
+          untilTs: p.pauseUntilTs,
+          durationMs: p.pauseDurationMs,
+          caretPos: ghostPlan.caretPos
+        };
+        p.activeBeat = beat;
+        return beat;
+      }
+
+      // Pause completed (or user navigated here cleanly): advance horizon to the next clause!
+      p.pauseFromTokenIdx = -1;
+      const { endPos, boundaryKind } = pickClauseHorizon(tokens);
+      p.horizonStartTokenIdx = firstIdx;
+      p.horizonEndTokenIdx = tokens[Math.max(0, endPos)].idx;
+      p.horizonBoundaryKind = boundaryKind;
+      ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
+        tokens,
+        endPos,
+        ghostPlan.prefixTrim || 0,
+        Boolean(ghostPlan.needsLeadingSpace)
+      );
+      ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
+      p.activeBeat = null;
+      return null;
+    }
+
+    // 5. Still typing inside the active revealed clause -> slice strictly up to `horizonEndTokenIdx`
+    let cutIdx = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i].idx <= p.horizonEndTokenIdx) cutIdx = i;
+      else break;
+    }
+    ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
+      tokens,
+      cutIdx,
+      ghostPlan.prefixTrim || 0,
+      Boolean(ghostPlan.needsLeadingSpace)
+    );
+    ghostPlan.expansionReq.hasMoreAfterHorizon = cutIdx < tokens.length - 1;
+    p.activeBeat = null;
+    return null;
+  }
+
+  function createInlinePaceRingEl(paceBeat, localLeft, localTop) {
+    const remMs = Math.max(0, paceBeat.untilTs - Date.now());
+    const frac = paceBeat.durationMs > 0 ? Math.min(1, remMs / paceBeat.durationMs) : 0;
+    const secText = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
+
+    const el = document.createElement('div');
+    el.className = `dm-pace-ring${paceBeat.kind === 'reread' ? ' is-reread' : ''}`;
+    el.style.left = `${localLeft}px`;
+    el.style.top = `${localTop}px`;
+    el.title = 'Thinking beat — click or press Alt+Space to reveal next phrase early';
+
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    const track = document.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('class', 'dm-ring-track');
+    track.setAttribute('cx', '8');
+    track.setAttribute('cy', '8');
+    track.setAttribute('r', '5.5');
+    const arc = document.createElementNS(SVG_NS, 'circle');
+    arc.setAttribute('class', 'dm-ring-arc');
+    arc.setAttribute('cx', '8');
+    arc.setAttribute('cy', '8');
+    arc.setAttribute('r', '5.5');
+    arc.setAttribute('stroke-dasharray', PACE_RING_CIRCUMFERENCE.toFixed(3));
+    arc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - frac)).toFixed(2));
+    svg.appendChild(track);
+    svg.appendChild(arc);
+
+    const lbl = document.createElement('span');
+    lbl.textContent = paceBeat.label || 'Think';
+    const dot = document.createElement('span');
+    dot.textContent = '·';
+    dot.style.opacity = '0.45';
+    const sec = document.createElement('span');
+    sec.className = 'dm-pace-ring-sec';
+    sec.textContent = secText;
+
+    el.appendChild(svg);
+    el.appendChild(lbl);
+    el.appendChild(dot);
+    el.appendChild(sec);
+
+    el.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      skipActivePaceBeat();
+    });
+
+    state.pace.activeRingProgress = arc;
+    state.pace.activeRingSec = sec;
+    ensurePaceAnimationLoop();
+    return el;
+  }
+
   /**
    * Compute exact page-local reflow geometry for expanding `exp.expandedText` inline right in
    * Google Docs' `<canvas>` — handles BOTH inline edits AND missing-paragraph gap expansions!
@@ -1442,7 +2283,8 @@
       blitRuns,
       reflowedWordMap,
       highlightFirstWord: Boolean(exp.highlightFirstWord),
-      isTrailingEmptyLine: Boolean(exp.isTrailingEmptyLine)
+      isTrailingEmptyLine: Boolean(exp.isTrailingEmptyLine),
+      hasMoreAfterHorizon: Boolean(exp.hasMoreAfterHorizon)
     };
   }
 
@@ -1657,6 +2499,14 @@
         ctx.fillText(seg.text, seg.x, seg.baseY);
       }
     });
+    if (isTypingGhost && layout.hasMoreAfterHorizon && layout.expandedSegs.length > 0) {
+      const lastSeg = layout.expandedSegs[layout.expandedSegs.length - 1];
+      const dotsX = lastSeg.x + lastSeg.w + 5;
+      if (dotsX + 18 <= layout.maxRightX + 14) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+        ctx.fillText('···', dotsX, lastSeg.baseY);
+      }
+    }
     ctx.restore();
   }
 
@@ -1997,8 +2847,10 @@
       ? (bodyIndents[Math.floor(bodyIndents.length / 2)] >= 20 ? bodyIndents[Math.floor(bodyIndents.length / 2)] : 0)
       : 0;
 
-    // 1. Compute active cursor ghost / touching-replace / blank-line missing-gap state
+    // 1. Track paragraph completions for quiet reread checkpoints & compute active cursor ghost
+    trackParagraphCompletionsForReread(stream);
     const ghostPlan = computeCursorGhost(stream, edRect);
+    const paceBeat = applyReflectivePacing(ghostPlan);
 
     // Trigger subtle `✓` pulse when user finishes typing a ghost phrase!
     if (ghostPlan && ghostPlan.paraIdx !== undefined) {
@@ -2181,13 +3033,27 @@
         }
       }
 
-      if (!expansionReq && !state.cursorCollapseByPointer && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
+      if (!expansionReq && !paceBeat && !state.cursorCollapseByPointer && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
         expansionReq = ghostPlan.expansionReq;
       }
     }
 
     const activeLayout = expansionReq ? computeExpansionLayout(stream, expansionReq) : null;
     state.activeLayout = activeLayout;
+
+    // If a thinking/reread beat is holding back the next clause at the cursor, show the subtle inline ring!
+    if (paceBeat && !activeLayout && paceBeat.caretPos) {
+      const ringW = 78;
+      const rawLeft = paceBeat.caretPos.left + 10;
+      const clampedLeft = Math.max(edRect.left + 8, Math.min(pageRight - ringW, rawLeft));
+      const caretH = paceBeat.caretPos.height || 18;
+      const rawTop = paceBeat.caretPos.top + Math.round((caretH - 22) / 2);
+      const ringEl = createInlinePaceRingEl(paceBeat, toX(clampedLeft), toY(rawTop));
+      frag.appendChild(ringEl);
+    } else {
+      state.pace.activeRingProgress = null;
+      state.pace.activeRingSec = null;
+    }
 
     let expandCanvas = null;
     let shouldAnimateOpen = false;
@@ -2554,8 +3420,7 @@
 
         if (!isAnchored && (cTop + cH <= edRect.top || cTop >= edRect.bottom)) continue;
         if (
-          activeLayout &&
-          activeLayout.source === 'cursor' &&
+          ((activeLayout && activeLayout.source === 'cursor') || paceBeat) &&
           ghostPlan?.caretPos &&
           Math.abs(cx - ghostPlan.caretPos.left) < 14 &&
           Math.abs(cTop - ghostPlan.caretPos.top) < 18
@@ -2677,10 +3542,11 @@
       }
 
       const hideTick =
-        activeLayout &&
-        activeLayout.source === 'cursor' &&
-        activeLayout.isMissingGap &&
-        activeLayout.paraIdx === gap.targetPara.idx;
+        (activeLayout &&
+          activeLayout.source === 'cursor' &&
+          activeLayout.isMissingGap &&
+          activeLayout.paraIdx === gap.targetPara.idx) ||
+        (paceBeat && ghostPlan?.paraIdx === gap.targetPara.idx);
 
       const localTickX = toX(tickX);
       if (!hideTick) {
@@ -2824,11 +3690,15 @@
           const pageRect = refFl.rect;
           const caretLocalX = cRect.left - pageRect.left;
           const gapBaseY = (cRect.top - pageRect.top) + cRect.height * 0.80;
+          const gapTokens = targetTokens.slice(gap.targetPara.tokenStart, gap.targetPara.tokenEnd);
           return {
             mode: 'inline',
             paraIdx: gap.targetPara.idx,
             rawLen: gap.targetPara.text.length,
-            caretPos: { left: cRect.left, top: cRect.top },
+            ghostTokens: gapTokens,
+            prefixTrim: 0,
+            needsLeadingSpace: false,
+            caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
             skipWordIdx: -1,
             activeTypingWordIdx: -1,
             expansionReq: {
@@ -2886,7 +3756,10 @@
               mode: 'inline',
               paraIdx: ghost.ghostParaIdx,
               rawLen: ghost.ghostText.length,
-              caretPos: { left: cRect.left, top: cRect.top },
+              ghostTokens: ghost.ghostTokens || [],
+              prefixTrim: ghost.prefixTrim || 0,
+              needsLeadingSpace: !ghost.noLeadingSpace,
+              caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
               skipWordIdx: -1,
               activeTypingWordIdx: -1,
               expansionReq: {
@@ -3088,7 +3961,10 @@
       mode: 'inline',
       paraIdx: ghost.ghostParaIdx,
       rawLen: ghost.ghostText.length,
-      caretPos: { left: cRect.left, top: cRect.top },
+      ghostTokens: ghost.ghostTokens || [],
+      prefixTrim: ghost.prefixTrim || 0,
+      needsLeadingSpace: !ghost.noLeadingSpace,
+      caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
       skipWordIdx,
       activeTypingWordIdx,
       expansionReq: {
@@ -3111,6 +3987,7 @@
   }
 
   function jumpToNextEdit() {
+    skipActivePaceBeat(true);
     if (state.viewMode !== 'live') setViewMode('live');
     if (state.targetText && !getLiveFlatLines().flatLines.length) {
       if (state.hookAlive) {
@@ -3285,10 +4162,12 @@
     } else if (state.viewMode === 'updated') {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
+      if ($rereadPill) $rereadPill.classList.remove('show');
       renderUpdatedView();
     } else {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
+      if ($rereadPill) $rereadPill.classList.remove('show');
       hideUpdatedSheets();
     }
   }
@@ -3312,6 +4191,9 @@
       $movesPop.classList.remove('open');
       $modalRoot.innerHTML = '';
       $toast.classList.remove('show');
+      if ($rereadPill) $rereadPill.classList.remove('show');
+      clearClausePause();
+      clearRereadBeat();
       state.activeHoverKey = null;
       state.activeHoverKind = null;
       if (state.hoverLeaveTimer) {
@@ -3324,6 +4206,7 @@
     } else {
       const restoreMode = state.viewMode === 'real' ? (state.lastActiveViewMode || 'live') : state.viewMode;
       setViewMode(restoreMode);
+      updateCadenceIndicator();
     }
     if (persist) {
       Storage.set(STORAGE_KEY_HIDDEN, nextHidden);
@@ -3334,7 +4217,6 @@
    * Inject a native-styled "Diagram" item directly under "Linked objects" inside Google Docs'
    * Tools dropdown menu so the user can hide the floating toolbar (`×`) and reopen it cleanly.
    */
-  const SVG_NS = 'http://www.w3.org/2000/svg';
   const MENU_LABEL_SKIP_SEL =
     '.goog-menuitem-mnemonic-separator, .goog-menuitem-accel, .goog-submenu-arrow, .goog-menuitem-icon, .docs-icon, .docs-new-badge, .docs-action-badge, svg';
 
@@ -3740,6 +4622,23 @@
     $hintsBtn.classList.toggle('active', state.showAllTags);
     renderLiveEdit();
   });
+  $paceBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
+  $paceBtn.addEventListener('click', () => {
+    setPaceEnabled(!state.pace.enabled);
+    showToast(state.pace.enabled ? 'Reflective pacing on (Natural)' : 'Reflective pacing off');
+  });
+  $rereadSkip.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  $rereadSkip.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    skipActivePaceBeat();
+  });
+  setInterval(() => {
+    if (!state.isHidden) updateCadenceIndicator();
+  }, 1000);
   $movesBtn.addEventListener('click', () => $movesPop.classList.toggle('open'));
   shadow.getElementById('dm-bp-btn').addEventListener('click', openBlueprintModal);
   $hideBtn.addEventListener('click', () => setHidden(true));
@@ -3749,6 +4648,7 @@
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       state.lastKeystrokeTs = Date.now();
       state.cursorCollapseByPointer = false;
+      recordTypingKeystroke(e);
     }
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     const k = e.key.toLowerCase();
@@ -3761,6 +4661,12 @@
     } else if (k === 'n') {
       jumpToNextEdit();
       e.preventDefault();
+    } else if (k === 'p') {
+      setPaceEnabled(!state.pace.enabled);
+      showToast(state.pace.enabled ? 'Reflective pacing on (Natural)' : 'Reflective pacing off');
+      e.preventDefault();
+    } else if (e.code === 'Space' || k === ' ') {
+      if (skipActivePaceBeat()) e.preventDefault();
     }
   });
 
@@ -3967,11 +4873,17 @@
 
   (async function boot() {
     bindToolsMenuObserver();
-    const [savedBp, savedHidden] = await Promise.all([
+    const [savedBp, savedHidden, savedPace] = await Promise.all([
       Storage.get(STORAGE_KEY_BP),
-      Storage.get(STORAGE_KEY_HIDDEN)
+      Storage.get(STORAGE_KEY_HIDDEN),
+      Storage.get(STORAGE_KEY_PACE)
     ]);
     if (savedBp) state.targetText = savedBp;
+    if (typeof savedPace === 'boolean') {
+      setPaceEnabled(savedPace, false);
+    } else {
+      updateCadenceIndicator();
+    }
     if (savedHidden === true) {
       setHidden(true, false);
     }

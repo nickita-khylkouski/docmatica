@@ -879,6 +879,7 @@
       return {
         ghostText: '',
         rawGhostWords: [],
+        ghostTokens: [],
         hasWrongImmediatelyAhead: false,
         wrongWordsAhead: 0,
         hasUndeletedWrongBehind: false,
@@ -938,6 +939,7 @@
         return {
           ghostText: '',
           rawGhostWords: [],
+          ghostTokens: [],
           hasWrongImmediatelyAhead: false,
           wrongWordsAhead: 0,
           hasUndeletedWrongBehind: false,
@@ -996,6 +998,7 @@
     return {
       ghostText: text,
       rawGhostWords: ghostWords,
+      ghostTokens: scopedTokens,
       hasWrongImmediatelyAhead: wrongWordsAhead >= 1 || hasUndeletedWrongBehind,
       wrongWordsAhead,
       hasUndeletedWrongBehind,

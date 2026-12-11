@@ -20,7 +20,11 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
   - **Replacements** show red strikethrough + dotted blue underline + blue `›` pip (so replacements are visually distinct from deletes, and clicking next to a replacement immediately shows what replaces it).
   - **Insertions, punctuation/inflection suffixes, and missing paragraphs** show crisp blue `+` ticks (missing commas/plurals like `experiences` → `experiences,` no longer strike out the whole word).
   - **Already-matched paragraphs stay completely clean** — progress badges (`%`, `0%`, `− Del`) only appear on paragraphs that still have edits.
-- **Zero-Regex Stream-DP Diff Engine (`v3.1`):**
+- **Reflective Pacing & Thinking Beats (`Pace` / `Alt+P`):**
+  - **Clause-by-clause reveal + inline thinking ring:** Unfolds one natural phrase or clause (~4–8 words) at a time with a subtle `···` horizon cue, then displays a quiet inline circular countdown ring (`Think · 4s` / `Pause · 5s`, varied Natural cadence) beside your cursor between phrases and sentences (click the ring or press `Alt+Space` anytime to continue early).
+  - **Paragraph reread checkpoint:** After completing a paragraph, surfaces a calm top-center review pill (`Reread Para N · check flow · 11s · Skip`) so you can skim and check flow before advancing.
+  - **Toolbar cadence dot:** A subtle breathing dot inside the `Pace` toggle softly reflects resting/thinking (graphite), steady drafting (green), active thinking beat (blue), or a long uninterrupted burst (amber). Toggle `Pace` on/off anytime per document.
+- **Zero-Regex Stream-DP Diff Engine (`v3.2`):**
   - Aligns all visible canvas word boxes across mounted pages directly against the flattened blueprint token stream in a single typed-array weighted affine-gap DP pass (`< 4ms`)—no brittle paragraph-splitting regexes, seamless cross-page paragraph flow, geometric header/footer chrome filtering, content-word weighting over stopwords, typo/plural pairing, cross-line URL/hyphen reconciliation, and automatic missing-paragraph gap markers with char-1 typing on blank lines.
 - **Scroll-Anchored at 120Hz & Multi-Account Ready:**
   - Overlays mount inside `.kix-appview-editor` (`#docmatica-scroll-host`) so fast scrolling tracks on the GPU compositor thread with zero drift.
@@ -63,6 +67,8 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 | :--- | :--- |
 | `Alt + V` | Cycle **Edit** → **Preview** → **Off** |
 | `Alt + N` | Jump to the next unfinished edit |
+| `Alt + P` | Toggle **Reflective Pacing** on / off |
+| `Alt + Space` | Skip an active thinking pause or reread beat early |
 
 ---
 
