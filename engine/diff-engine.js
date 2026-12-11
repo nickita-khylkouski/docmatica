@@ -390,158 +390,165 @@
   //  2. Capitalization of first letter MUST match strictly.
   //  3. Same-lemma inflection mismatches (e.g. "art" vs "arts") are NOT matched.
   //  4. Plural nouns only match plural synonyms (e.g. "fields" <-> "dimensions").
+  //  5. Verb tense / participle forms (-ed, -ing, -s, base) MUST match strictly,
+  //     and groups are strictly POS-, transitivity-, and syntax-pure (no preposition
+  //     swaps like "through" <-> "with", no noun/verb cross-matches like "knowledge" <-> "grasp").
   // =========================================================================
   const SEMANTIC_GROUPS = [
     // Evaluative / Quality / Comparative (includes beneficial <-> better!)
-    ['better', 'beneficial', 'helpful', 'useful', 'effective', 'advantageous', 'preferable', 'superior', 'stronger', 'greater', 'fuller', 'richer', 'deeper', 'finer', 'favorable', 'valuable', 'worthwhile', 'productive', 'optimal', 'ideal', 'suited', 'suitable', 'constructive', 'positive'],
-    ['good', 'beneficial', 'helpful', 'useful', 'effective', 'valuable', 'solid', 'strong', 'sound', 'positive', 'favorable', 'worthy', 'capable', 'suitable', 'meaningful', 'admirable', 'quality'],
+    ['better', 'beneficial', 'helpful', 'useful', 'effective', 'advantageous', 'preferable', 'superior', 'stronger', 'greater', 'fuller', 'richer', 'deeper', 'finer', 'favorable', 'valuable', 'worthwhile', 'productive', 'optimal', 'ideal', 'constructive', 'positive'],
+    ['good', 'beneficial', 'helpful', 'useful', 'effective', 'valuable', 'solid', 'strong', 'sound', 'positive', 'favorable', 'worthy', 'meaningful', 'admirable'],
     ['worse', 'weaker', 'poorer', 'lesser', 'inferior', 'harmful', 'detrimental', 'damaging', 'negative', 'flawed', 'ineffective', 'inadequate', 'deficient', 'unfavorable', 'undesirable'],
     ['bad', 'poor', 'weak', 'harmful', 'negative', 'flawed', 'wrong', 'faulty', 'inadequate', 'unhelpful', 'damaging', 'detrimental'],
-    ['best', 'finest', 'greatest', 'strongest', 'optimal', 'ideal', 'foremost', 'top', 'premier', 'supreme', 'most'],
+    ['best', 'finest', 'greatest', 'strongest', 'optimal', 'ideal', 'foremost', 'premier', 'supreme'],
     ['important', 'significant', 'meaningful', 'valuable', 'crucial', 'vital', 'key', 'central', 'major', 'essential', 'primary', 'core', 'profound', 'notable', 'critical', 'pivotal', 'fundamental', 'paramount', 'substantial', 'weighty', 'consequential', 'relevant', 'salient'],
-    ['importance', 'significance', 'value', 'worth', 'meaning', 'weight', 'impact', 'relevance', 'merit', 'consequence', 'gravity', 'prominence', 'utility', 'benefit'],
+    ['importance', 'significance', 'value', 'worth', 'meaning', 'weight', 'impact', 'relevance', 'merit', 'consequence', 'gravity', 'prominence', 'utility'],
     ['unimportant', 'trivial', 'minor', 'insignificant', 'negligible', 'marginal', 'secondary', 'peripheral', 'irrelevant', 'inconsequential'],
 
-    // Dimensions / Domains / Perspectives
-    ['dimension', 'field', 'aspect', 'facet', 'area', 'domain', 'realm', 'sphere', 'angle', 'lens', 'scope', 'way', 'context', 'discipline', 'category', 'branch', 'sector', 'plane', 'respect', 'regard', 'element', 'component', 'factor'],
-    ['appreciation', 'understanding', 'grasp', 'insight', 'awareness', 'comprehension', 'recognition', 'sense', 'view', 'perspective', 'perception', 'knowledge', 'realization', 'admiration', 'regard'],
-    ['interpretation', 'perspective', 'viewpoint', 'reading', 'framing', 'portrayal', 'representation', 'depiction', 'angle', 'lens', 'stance', 'outlook', 'take', 'understanding', 'rendering', 'account'],
-    ['method', 'methodology', 'approach', 'technique', 'process', 'practice', 'strategy', 'way', 'means', 'manner', 'fashion', 'mode', 'style', 'system', 'procedure', 'mechanism', 'tool'],
-    ['form', 'medium', 'format', 'type', 'kind', 'sort', 'variety', 'genre', 'style', 'mode', 'channel', 'vehicle', 'outlet'],
+    // Dimensions / Domains / Perspectives (strictly nouns)
+    ['dimension', 'field', 'aspect', 'facet', 'area', 'domain', 'realm', 'sphere', 'angle', 'lens', 'scope', 'context', 'discipline', 'category', 'branch', 'sector', 'plane', 'element', 'component', 'factor'],
+    ['appreciation', 'understanding', 'insight', 'awareness', 'comprehension', 'recognition', 'perspective', 'perception', 'knowledge', 'realization', 'admiration'],
+    ['interpretation', 'perspective', 'viewpoint', 'framing', 'portrayal', 'representation', 'depiction', 'angle', 'lens', 'stance', 'outlook', 'understanding', 'rendering'],
+    ['method', 'methodology', 'approach', 'technique', 'process', 'practice', 'strategy', 'mode', 'style', 'system', 'procedure', 'mechanism'],
+    ['medium', 'format', 'type', 'kind', 'sort', 'variety', 'genre', 'style', 'mode', 'channel', 'vehicle', 'outlet'],
 
-    // People / Actors / Roles
-    ['knower', 'person', 'people', 'individual', 'viewer', 'audience', 'reader', 'observer', 'human', 'someone', 'citizen', 'participant', 'subject', 'listener', 'spectator', 'witness', 'recipient', 'consumer'],
+    // People / Actors / Roles (strictly nouns)
+    ['knower', 'person', 'people', 'individual', 'viewer', 'reader', 'observer', 'human', 'citizen', 'participant', 'subject', 'listener', 'spectator', 'witness', 'recipient', 'consumer'],
     ['artist', 'creator', 'painter', 'writer', 'author', 'novelist', 'poet', 'filmmaker', 'sculptor', 'composer', 'maker', 'artisan', 'craftsman', 'playwright'],
     ['historian', 'scholar', 'researcher', 'archivist', 'chronicler', 'investigator', 'academic', 'analyst', 'biographer', 'specialist'],
     ['contributor', 'author', 'creator', 'participant', 'member', 'writer', 'witness', 'recorder', 'chronicler'],
     ['victim', 'sufferer', 'casualty', 'survivor', 'target', 'subject'],
     ['group', 'team', 'collective', 'organization', 'community', 'circle', 'network', 'cohort', 'association', 'band', 'body'],
 
-    // Communication / Showing / Arguing
-    ['show', 'demonstrate', 'convey', 'reveal', 'illustrate', 'highlight', 'display', 'express', 'depict', 'portray', 'represent', 'communicate', 'capture', 'reflect', 'present', 'showcase', 'prove', 'indicate', 'suggest', 'imply', 'exhibit', 'evince', 'underscore', 'emphasize', 'signal', 'manifest', 'render', 'deliver', 'transmit', 'impart'],
-    ['argue', 'claim', 'contend', 'assert', 'state', 'suggest', 'propose', 'maintain', 'note', 'observe', 'affirm', 'insist', 'posit', 'hold', 'declare', 'submit', 'reason', 'advocate'],
-    ['explain', 'clarify', 'elaborate', 'describe', 'outline', 'detail', 'account', 'articulate', 'explicate', 'unpack', 'illuminate', 'specify', 'define', 'characterize', 'recount', 'narrate'],
-    ['say', 'state', 'mention', 'note', 'remark', 'declare', 'express', 'voice', 'utter', 'tell', 'report', 'relate', 'write', 'record'],
-    ['ask', 'question', 'inquire', 'probe', 'interrogate', 'examine', 'explore', 'investigate', 'consider', 'wonder'],
-    ['confirm', 'corroborate', 'verify', 'validate', 'support', 'back', 'substantiate', 'prove', 'affirm', 'uphold', 'reinforce', 'bolster', 'establish', 'authenticate'],
-    ['contradict', 'conflict', 'oppose', 'challenge', 'undermine', 'counter', 'refute', 'dispute', 'clash', 'negate', 'disprove', 'rebut', 'question', 'contest'],
+    // Communication / Showing / Arguing (strictly transitive verbs)
+    ['show', 'demonstrate', 'convey', 'reveal', 'illustrate', 'highlight', 'display', 'express', 'depict', 'portray', 'represent', 'communicate', 'capture', 'reflect', 'showcase', 'prove', 'indicate', 'suggest', 'imply', 'exhibit', 'evince', 'underscore', 'emphasize', 'signal', 'manifest', 'render', 'deliver', 'transmit', 'impart'],
+    ['argue', 'claim', 'contend', 'assert', 'state', 'suggest', 'propose', 'maintain', 'note', 'observe', 'affirm', 'insist', 'posit', 'declare', 'advocate'],
+    ['explain', 'clarify', 'elaborate', 'describe', 'outline', 'detail', 'articulate', 'explicate', 'unpack', 'illuminate', 'specify', 'define', 'characterize', 'recount', 'narrate'],
+    ['say', 'state', 'mention', 'note', 'remark', 'declare', 'express', 'utter', 'report', 'relate'],
+    ['question', 'probe', 'interrogate', 'examine', 'explore', 'investigate', 'consider'],
+    ['confirm', 'corroborate', 'verify', 'validate', 'support', 'substantiate', 'prove', 'affirm', 'uphold', 'reinforce', 'bolster', 'establish', 'authenticate'],
+    ['contradict', 'oppose', 'challenge', 'undermine', 'counter', 'refute', 'dispute', 'negate', 'disprove', 'rebut', 'contest'],
 
     // Evidence / Truth / Accuracy / Knowledge
-    ['evidence', 'proof', 'record', 'account', 'source', 'document', 'archive', 'documentation', 'testimony', 'artifact', 'material', 'fact', 'detail', 'data', 'information', 'finding', 'trace', 'remnant'],
-    ['accurate', 'factual', 'verifiable', 'authentic', 'genuine', 'real', 'true', 'truthful', 'objective', 'corroborated', 'reliable', 'concrete', 'firsthand', 'primary', 'exact', 'precise', 'valid', 'credible', 'trustworthy', 'documented', 'empirical', 'actual', 'historical'],
+    ['evidence', 'proof', 'documentation', 'testimony', 'information'],
+    ['record', 'source', 'document', 'archive', 'artifact', 'fact', 'detail', 'finding', 'remnant'],
+    ['accurate', 'factual', 'verifiable', 'authentic', 'genuine', 'truthful', 'objective', 'corroborated', 'reliable', 'exact', 'precise', 'valid', 'credible', 'trustworthy', 'documented', 'empirical'],
     ['accuracy', 'truth', 'veracity', 'authenticity', 'factuality', 'reliability', 'precision', 'validity', 'objectivity', 'credibility', 'exactness', 'fidelity', 'reality'],
     ['inaccurate', 'false', 'untrue', 'misleading', 'flawed', 'erroneous', 'unreliable', 'distorted', 'fabricated', 'fictional', 'invented', 'biased'],
-    ['knowledge', 'understanding', 'information', 'awareness', 'insight', 'wisdom', 'learning', 'comprehension', 'grasp', 'familiarity', 'cognition'],
-    ['know', 'learn', 'understand', 'grasp', 'recognize', 'realize', 'comprehend', 'discover', 'identify', 'discern', 'appreciate', 'perceive', 'fathom', 'register', 'internalize'],
-    ['think', 'believe', 'consider', 'regard', 'assume', 'suppose', 'feel', 'view', 'perceive', 'judge', 'deem', 'reckon', 'imagine', 'presume', 'suspect', 'infer'],
-    ['look', 'see', 'view', 'observe', 'watch', 'notice', 'witness', 'examine', 'study', 'explore', 'inspect', 'scrutinize', 'analyze', 'survey', 'behold', 'glimpse'],
+    ['knowledge', 'understanding', 'information', 'awareness', 'insight', 'wisdom', 'learning', 'comprehension', 'familiarity', 'cognition'],
+    ['know', 'learn', 'understand', 'grasp', 'recognize', 'realize', 'comprehend', 'discover', 'identify', 'discern', 'appreciate', 'perceive', 'fathom', 'internalize'],
+    ['think', 'believe', 'consider', 'assume', 'suppose', 'judge', 'deem', 'imagine', 'presume', 'suspect', 'infer'],
+    ['see', 'observe', 'watch', 'notice', 'witness', 'examine', 'study', 'explore', 'inspect', 'scrutinize', 'analyze', 'survey', 'behold', 'glimpse'],
     ['remember', 'recall', 'recollect', 'retain', 'commemorate', 'memorialize', 'honor', 'preserve'],
     ['memory', 'remembrance', 'recollection', 'legacy', 'history', 'past', 'heritage', 'commemoration'],
 
     // Emotion / Empathy / Trauma / Human Experience
-    ['emotion', 'feeling', 'empathy', 'sentiment', 'passion', 'mood', 'tone', 'resonance', 'affect', 'sympathy', 'compassion', 'sensitivity', 'pathos', 'reaction', 'response'],
-    ['emotional', 'affective', 'empathetic', 'felt', 'personal', 'subjective', 'visceral', 'moving', 'expressive', 'heartfelt', 'poignant', 'intimate', 'human', 'passionate', 'sentimental', 'psychological'],
+    ['emotion', 'feeling', 'empathy', 'sentiment', 'passion', 'mood', 'sympathy', 'compassion', 'sensitivity', 'pathos', 'reaction', 'response'],
+    ['emotional', 'affective', 'empathetic', 'felt', 'subjective', 'visceral', 'moving', 'expressive', 'heartfelt', 'poignant', 'intimate', 'passionate', 'sentimental'],
     ['suffering', 'pain', 'trauma', 'sorrow', 'grief', 'anguish', 'hardship', 'misery', 'distress', 'agony', 'fear', 'terror', 'horror', 'torment', 'affliction', 'plight', 'tragedy', 'devastation', 'loss'],
-    ['tragic', 'horrific', 'terrible', 'devastating', 'brutal', 'harsh', 'grim', 'painful', 'severe', 'harrowing', 'dark', 'awful', 'dreadful', 'atrocious', 'horrible', 'bleak', 'traumatic', 'catastrophic', 'disturbing', 'shocking', 'brutal', 'cruel', 'violent', 'serious', 'grave'],
+    ['tragic', 'horrific', 'terrible', 'devastating', 'brutal', 'harsh', 'grim', 'painful', 'severe', 'harrowing', 'dark', 'awful', 'dreadful', 'atrocious', 'horrible', 'bleak', 'traumatic', 'catastrophic', 'disturbing', 'shocking', 'cruel', 'violent', 'serious', 'grave'],
     ['event', 'incident', 'occurrence', 'moment', 'episode', 'atrocity', 'tragedy', 'conflict', 'experience', 'situation', 'circumstance', 'phenomenon', 'happening', 'period', 'era'],
-    ['experience', 'life', 'reality', 'existence', 'struggle', 'survival', 'living', 'condition', 'ordeal', 'journey', 'story'],
-    ['feel', 'sense', 'experience', 'undergo', 'endure', 'suffer', 'encounter', 'face', 'live'],
+    ['experience', 'life', 'reality', 'existence', 'struggle', 'survival', 'condition', 'ordeal', 'journey', 'story'],
+    ['feel', 'sense', 'experience', 'undergo', 'endure', 'suffer', 'encounter', 'face'],
     ['numb', 'desensitized', 'detached', 'overwhelmed', 'disconnected', 'apathetic', 'unmoved', 'frozen'],
 
-    // Creation / Production / Action Verbs
-    ['create', 'make', 'produce', 'craft', 'build', 'form', 'shape', 'construct', 'compose', 'design', 'develop', 'generate', 'evoke', 'spark', 'elicit', 'foster', 'forge', 'fashion', 'render', 'establish', 'initiate', 'originate', 'yield'],
-    ['use', 'utilize', 'employ', 'apply', 'leverage', 'draw', 'rely', 'adopt', 'deploy', 'harness', 'incorporate', 'exercise', 'wield'],
-    ['rely', 'depend', 'hinge', 'rest', 'count', 'lean', 'turn'],
-    ['help', 'aid', 'assist', 'allow', 'enable', 'let', 'permit', 'support', 'encourage', 'guide', 'facilitate', 'empower', 'prompt', 'move', 'lead', 'invite'],
-    ['give', 'provide', 'offer', 'deliver', 'grant', 'supply', 'bring', 'lend', 'yield', 'afford', 'impart', 'furnish', 'present', 'bestow', 'produce'],
-    ['gain', 'get', 'obtain', 'acquire', 'achieve', 'attain', 'receive', 'derive', 'find', 'reach', 'draw', 'develop', 'gather', 'collect', 'extract'],
-    ['take', 'consume', 'absorb', 'receive', 'accept', 'adopt', 'grasp', 'seize', 'capture', 'draw'],
-    ['focus', 'center', 'concentrate', 'emphasize', 'stress', 'ground', 'anchor', 'root', 'highlight', 'prioritize', 'target', 'direct'],
+    // Creation / Production / Action Verbs (transitivity-pure)
+    ['create', 'make', 'produce', 'craft', 'build', 'construct', 'compose', 'design', 'develop', 'generate', 'evoke', 'spark', 'elicit', 'foster', 'forge', 'render', 'establish', 'initiate', 'originate'],
+    ['use', 'utilize', 'employ', 'apply', 'leverage', 'adopt', 'deploy', 'harness', 'incorporate', 'exercise', 'wield'],
+    ['rely', 'depend', 'hinge', 'rest', 'count', 'lean'],
+    ['allow', 'enable', 'permit', 'encourage', 'prompt', 'invite', 'empower'],
+    ['help', 'aid', 'assist', 'support', 'guide', 'facilitate'],
+    ['give', 'provide', 'offer', 'deliver', 'grant', 'supply', 'bring', 'lend', 'yield', 'afford', 'impart', 'furnish', 'bestow', 'produce'],
+    ['gain', 'get', 'obtain', 'acquire', 'achieve', 'attain', 'receive', 'derive', 'find', 'reach', 'develop', 'gather', 'collect', 'extract'],
+    ['consume', 'absorb', 'receive', 'accept', 'adopt', 'seize', 'capture'],
+    ['focus', 'center', 'concentrate'],
+    ['emphasize', 'stress', 'highlight', 'prioritize', 'target', 'direct'],
     ['preserve', 'protect', 'retain', 'maintain', 'keep', 'save', 'safeguard', 'document', 'store', 'record', 'archive', 'conserve', 'hold', 'sustain'],
     ['ignore', 'disregard', 'overlook', 'neglect', 'omit', 'erase', 'silence', 'dismiss', 'bypass', 'exclude', 'miss', 'skip', 'forget'],
-    ['connect', 'link', 'relate', 'tie', 'bind', 'bridge', 'associate', 'engage', 'resonate', 'bond', 'identify', 'align', 'correspond'],
+    ['connect', 'link', 'relate', 'tie', 'bind', 'bridge', 'associate'],
     ['combine', 'blend', 'merge', 'unite', 'integrate', 'pair', 'fuse', 'weave', 'synthesize', 'join', 'mix', 'couple', 'intertwine'],
-    ['separate', 'divide', 'split', 'distinguish', 'differentiate', 'isolate', 'detach', 'disconnect', 'part'],
+    ['separate', 'divide', 'split', 'distinguish', 'differentiate', 'isolate', 'detach', 'disconnect'],
     ['change', 'shift', 'transform', 'evolve', 'modify', 'vary', 'adapt', 'adjust', 'alter', 'reshape', 'revise', 'rework'],
-    ['grow', 'increase', 'expand', 'rise', 'boost', 'enhance', 'strengthen', 'deepen', 'amplify', 'heighten', 'elevate', 'broaden', 'enlarge', 'enrich', 'improve', 'intensify'],
+    ['increase', 'expand', 'boost', 'enhance', 'strengthen', 'deepen', 'amplify', 'heighten', 'elevate', 'broaden', 'enlarge', 'enrich', 'improve', 'intensify'],
     ['reduce', 'lessen', 'diminish', 'decrease', 'lower', 'shrink', 'minimize', 'curb', 'limit', 'soften', 'ease', 'cushion', 'mitigate', 'temper', 'simplify', 'lighten', 'weaken', 'blunt', 'dilute'],
-    ['start', 'begin', 'initiate', 'launch', 'open', 'commence', 'establish', 'found', 'originate', 'trigger', 'spark'],
-    ['end', 'finish', 'conclude', 'close', 'complete', 'terminate', 'culminate', 'cease', 'stop', 'resolve'],
-    ['continue', 'persist', 'remain', 'stay', 'endure', 'last', 'keep', 'proceed', 'carry'],
+    ['start', 'begin', 'initiate', 'launch', 'commence', 'establish', 'found', 'originate', 'trigger', 'spark'],
+    ['end', 'finish', 'conclude', 'complete', 'terminate', 'culminate', 'cease', 'stop', 'resolve'],
+    ['continue', 'persist', 'remain', 'stay', 'endure', 'last', 'proceed'],
     ['hide', 'conceal', 'mask', 'bury', 'cover', 'obscure', 'veil', 'suppress', 'withhold', 'shelter'],
-    ['reveal', 'uncover', 'expose', 'unveil', 'disclose', 'divulge', 'surface', 'bring', 'show', 'highlight'],
-    ['cloud', 'obscure', 'blur', 'distort', 'alter', 'bias', 'skew', 'manipulate', 'twist', 'warp', 'hide', 'mask', 'conceal', 'complicate', 'muddy', 'taint', 'color', 'compromise'],
-    ['force', 'compel', 'push', 'drive', 'pressure', 'require', 'constrain', 'bind', 'obligate', 'necessitate', 'demand', 'restrict'],
+    ['reveal', 'uncover', 'expose', 'unveil', 'disclose', 'divulge', 'show', 'highlight'],
+    ['cloud', 'obscure', 'blur', 'distort', 'alter', 'bias', 'skew', 'manipulate', 'twist', 'warp', 'hide', 'mask', 'conceal', 'complicate', 'muddy', 'taint', 'compromise'],
+    ['force', 'compel', 'push', 'drive', 'require', 'obligate', 'necessitate', 'demand'],
     ['prevent', 'stop', 'block', 'hinder', 'impede', 'obstruct', 'bar', 'inhibit', 'restrain', 'limit', 'thwart'],
-    ['overcome', 'transcend', 'surpass', 'cross', 'bridge', 'break', 'bypass', 'beat', 'rise', 'move'],
-    ['need', 'require', 'demand', 'necessitate', 'call', 'lack', 'want'],
-    ['try', 'attempt', 'seek', 'strive', 'aim', 'endeavor', 'intend', 'mean', 'hope', 'wish', 'want'],
+    ['overcome', 'transcend', 'surpass', 'bridge', 'bypass'],
+    ['need', 'require', 'demand', 'necessitate'],
+    ['try', 'attempt', 'seek', 'strive', 'aim', 'endeavor'],
     ['choose', 'select', 'pick', 'decide', 'opt', 'elect', 'curate', 'determine', 'prefer'],
     ['choice', 'decision', 'selection', 'judgment', 'curation', 'option', 'preference', 'discretion'],
-    ['cause', 'lead', 'result', 'produce', 'generate', 'create', 'trigger', 'prompt', 'provoke', 'bring', 'induce', 'spawn', 'arise', 'stem'],
+    ['cause', 'produce', 'generate', 'create', 'trigger', 'prompt', 'provoke', 'induce', 'spawn'],
     ['cause', 'reason', 'motive', 'origin', 'root', 'purpose', 'goal', 'aim', 'intent', 'source', 'basis', 'driver', 'rationale'],
     ['effect', 'result', 'outcome', 'consequence', 'impact', 'implication', 'product', 'aftermath', 'influence'],
     ['compare', 'contrast', 'weigh', 'measure', 'assess', 'evaluate', 'judge', 'gauge', 'appraise'],
 
     // Limits / Barriers / Clarity / Accessibility
     ['limit', 'limitation', 'barrier', 'obstacle', 'hindrance', 'constraint', 'restriction', 'flaw', 'drawback', 'weakness', 'challenge', 'difficulty', 'problem', 'issue', 'hurdle', 'shortcoming', 'gap', 'boundary', 'blindspot', 'caveat'],
-    ['accessible', 'approachable', 'digestible', 'relatable', 'understandable', 'clear', 'graspable', 'palatable', 'readable', 'manageable', 'comprehensible', 'intelligible', 'engaging', 'inviting', 'open', 'easier'],
+    ['accessible', 'approachable', 'digestible', 'relatable', 'understandable', 'graspable', 'palatable', 'readable', 'manageable', 'comprehensible', 'intelligible', 'engaging', 'inviting'],
     ['clear', 'obvious', 'evident', 'apparent', 'plain', 'explicit', 'distinct', 'unmistakable', 'transparent', 'direct', 'straightforward', 'unambiguous', 'vivid', 'sharp'],
-    ['ambiguous', 'vague', 'unclear', 'uncertain', 'obscure', 'cryptic', 'abstract', 'elusive', 'open', 'murky', 'indeterminate', 'opaque', 'ambivalent', 'complex', 'confusing'],
+    ['ambiguous', 'vague', 'unclear', 'uncertain', 'obscure', 'cryptic', 'abstract', 'elusive', 'murky', 'indeterminate', 'opaque', 'ambivalent', 'complex', 'confusing'],
     ['hard', 'difficult', 'tough', 'challenging', 'complex', 'complicated', 'demanding', 'painful', 'uncomfortable', 'harsh', 'heavy'],
     ['easy', 'simple', 'straightforward', 'effortless', 'manageable', 'digestible', 'accessible', 'smooth'],
     ['raw', 'unfiltered', 'unedited', 'unvarnished', 'direct', 'stark', 'blunt', 'bare', 'naked', 'unmediated', 'pure', 'literal', 'graphic', 'visceral', 'vivid'],
     ['bias', 'prejudice', 'slant', 'partiality', 'subjectivity', 'agenda', 'propaganda', 'spin', 'distortion', 'framing', 'manipulation'],
-    ['free', 'freedom', 'liberty', 'autonomy', 'flexibility', 'leeway', 'latitude', 'license', 'room', 'independence'],
+    ['freedom', 'liberty', 'autonomy', 'flexibility', 'leeway', 'latitude', 'license', 'independence'],
 
-    // Art / Media / History / Society
-    ['work', 'piece', 'artwork', 'painting', 'novel', 'book', 'text', 'film', 'media', 'installation', 'memorial', 'literature', 'story', 'narrative', 'creation', 'masterpiece', 'composition', 'monument', 'artifact'],
-    ['storytelling', 'narration', 'narrative', 'prose', 'writing', 'fiction', 'craft', 'literature', 'account'],
-    ['imagery', 'visual', 'symbolism', 'metaphor', 'iconography', 'picture', 'image', 'depiction', 'motif', 'symbol', 'figure'],
-    ['example', 'instance', 'case', 'illustration', 'sample', 'specimen', 'model', 'demonstration', 'exhibit', 'case'],
-    ['word', 'term', 'phrase', 'concept', 'idea', 'notion', 'theme', 'symbol', 'expression', 'label', 'construct'],
-    ['culture', 'cultural', 'society', 'social', 'community', 'collective', 'public', 'shared', 'communal', 'human', 'universal'],
+    // Art / Media / History / Society (POS-pure)
+    ['piece', 'artwork', 'painting', 'novel', 'film', 'installation', 'memorial', 'creation', 'masterpiece', 'composition', 'monument', 'artifact'],
+    ['storytelling', 'narration', 'narrative', 'prose', 'writing', 'fiction', 'craft', 'literature'],
+    ['imagery', 'symbolism', 'metaphor', 'iconography', 'picture', 'image', 'depiction', 'motif', 'symbol', 'figure'],
+    ['example', 'instance', 'case', 'illustration', 'sample', 'specimen', 'model', 'demonstration', 'exhibit'],
+    ['word', 'term', 'phrase', 'concept', 'idea', 'notion', 'theme', 'symbol', 'expression', 'label'],
+    ['culture', 'society', 'community'],
+    ['cultural', 'social', 'communal', 'collective', 'public', 'shared', 'universal'],
     ['question', 'issue', 'debate', 'dilemma', 'tension', 'inquiry', 'problem', 'conflict', 'paradox', 'challenge', 'concern', 'matter', 'point'],
 
     // Size / Intensity / Degree / Frequency / Time
-    ['massive', 'huge', 'vast', 'immense', 'enormous', 'large', 'great', 'extensive', 'broad', 'wide', 'grand', 'monumental', 'giant', 'gigantic', 'substantial', 'considerable', 'major', 'big', 'immense', 'overwhelming'],
-    ['small', 'minor', 'brief', 'slight', 'subtle', 'narrow', 'scarce', 'limited', 'rare', 'modest', 'little', 'tiny', 'minimal', 'short', 'faint', 'few'],
+    ['massive', 'huge', 'vast', 'immense', 'enormous', 'large', 'great', 'extensive', 'broad', 'wide', 'grand', 'monumental', 'giant', 'gigantic', 'substantial', 'considerable', 'major', 'big', 'overwhelming'],
+    ['small', 'minor', 'brief', 'slight', 'subtle', 'narrow', 'scarce', 'limited', 'rare', 'modest', 'little', 'tiny', 'minimal', 'short', 'faint'],
     ['powerful', 'strong', 'compelling', 'impactful', 'moving', 'vivid', 'striking', 'haunting', 'intense', 'raw', 'potent', 'forceful', 'persuasive', 'profound', 'resonant', 'evocative', 'gripping', 'dramatic', 'deep'],
     ['weak', 'faint', 'mild', 'feeble', 'shallow', 'superficial', 'limited', 'thin', 'fragile', 'tenuous'],
-    ['always', 'unconditionally', 'universally', 'completely', 'entirely', 'fully', 'totally', 'constantly', 'invariably', 'consistently', 'forever', 'perpetually'],
+    ['always', 'unconditionally', 'universally', 'constantly', 'invariably', 'consistently', 'forever', 'perpetually'],
+    ['completely', 'entirely', 'fully', 'totally', 'wholly'],
     ['often', 'frequently', 'typically', 'usually', 'generally', 'mainly', 'primarily', 'largely', 'mostly', 'commonly', 'normally', 'regularly', 'habitually', 'predominantly', 'chiefly'],
     ['sometimes', 'occasionally', 'periodically', 'sporadically', 'rarely', 'seldom', 'infrequently'],
-    ['never', 'seldom', 'rarely', 'hardly', 'scarcely'],
     ['very', 'highly', 'deeply', 'strongly', 'greatly', 'heavily', 'extremely', 'immensely', 'profoundly', 'remarkably', 'especially', 'particularly', 'notably', 'significantly', 'considerably', 'substantially', 'truly', 'genuinely', 'really', 'quite', 'rather'],
     ['only', 'just', 'merely', 'solely', 'simply', 'exclusively', 'purely'],
-    ['almost', 'nearly', 'roughly', 'approximately', 'about', 'around', 'virtually', 'practically'],
+    ['almost', 'nearly', 'roughly', 'approximately', 'virtually', 'practically'],
     ['fast', 'quick', 'rapid', 'swift', 'prompt', 'immediate', 'sudden', 'instant', 'abrupt'],
     ['slow', 'gradual', 'steady', 'measured', 'careful', 'deliberate', 'unhurried'],
-    ['old', 'past', 'former', 'previous', 'prior', 'earlier', 'ancient', 'historic', 'historical', 'traditional', 'original'],
-    ['new', 'modern', 'recent', 'contemporary', 'current', 'fresh', 'novel', 'present', 'later', 'subsequent'],
+    ['former', 'previous', 'prior', 'earlier'],
+    ['old', 'ancient', 'traditional'],
+    ['new', 'modern', 'recent', 'contemporary', 'current', 'fresh'],
     ['ordinary', 'everyday', 'common', 'regular', 'normal', 'typical', 'average', 'daily', 'mundane', 'routine', 'familiar', 'standard'],
     ['special', 'unique', 'distinctive', 'extraordinary', 'remarkable', 'exceptional', 'singular', 'unusual', 'rare', 'uncommon', 'notable'],
-    ['different', 'distinct', 'varied', 'diverse', 'separate', 'unique', 'particular', 'specific', 'divergent', 'contrasting', 'disparate', 'unlike', 'alternative', 'other'],
-    ['similar', 'alike', 'comparable', 'shared', 'common', 'parallel', 'akin', 'related', 'analogous', 'equivalent', 'resembling', 'close'],
-    ['same', 'identical', 'equal', 'equivalent', 'matching', 'uniform', 'consistent', 'single'],
-    ['whole', 'entire', 'full', 'complete', 'total', 'overall', 'comprehensive', 'thorough', 'broad', 'broadest', 'fullest'],
-    ['part', 'portion', 'segment', 'piece', 'slice', 'fraction', 'section', 'element', 'component', 'share', 'bit'],
-    ['lack', 'absence', 'shortage', 'void', 'emptiness', 'scarcity', 'deficit', 'missing', 'dearth', 'want'],
-    ['presence', 'existence', 'appearance', 'inclusion', 'availability', 'being'],
+    ['different', 'distinct', 'varied', 'diverse', 'separate', 'unique', 'particular', 'specific', 'divergent', 'contrasting', 'disparate', 'alternative'],
+    ['similar', 'alike', 'comparable', 'shared', 'common', 'parallel', 'akin', 'related', 'analogous', 'equivalent'],
+    ['same', 'identical', 'equal', 'equivalent', 'matching', 'uniform', 'consistent'],
+    ['whole', 'entire', 'full', 'complete', 'total', 'comprehensive', 'thorough', 'broad'],
+    ['part', 'portion', 'segment', 'piece', 'slice', 'fraction', 'section', 'element', 'component'],
+    ['absence', 'shortage', 'void', 'emptiness', 'scarcity', 'deficit', 'dearth'],
+    ['presence', 'existence', 'appearance', 'inclusion', 'availability'],
 
-    // Discourse Markers / Connectors / Modals
-    ['however', 'yet', 'still', 'nevertheless', 'nonetheless', 'although', 'though', 'whereas', 'while', 'but', 'conversely', 'nonetheless'],
-    ['alternatively', 'conversely', 'instead', 'rather', 'contrastingly', 'meanwhile', 'oppositely', 'contrarily'],
-    ['additionally', 'furthermore', 'moreover', 'also', 'besides', 'plus', 'likewise', 'similarly', 'further', 'beyond'],
-    ['therefore', 'thus', 'hence', 'consequently', 'ultimately', 'overall', 'finally', 'accordingly', 'subsequently', 'so'],
-    ['because', 'since', 'as', 'given', 'for'],
-    ['may', 'might', 'could', 'can'],
-    ['must', 'should', 'ought', 'need'],
-    ['regarding', 'concerning', 'about', 'involving', 'surrounding', 'around', 'over', 'of'],
-    ['through', 'via', 'by', 'using', 'with'],
-    ['within', 'inside', 'in', 'throughout'],
-    ['beyond', 'outside', 'past', 'above', 'transcending'],
-    ['despite', 'notwithstanding', 'regardless', 'unlike']
+    // Discourse Markers / Connectors / Modals (strictly syntax-pure — no preposition/conjunction mixing!)
+    ['however', 'nevertheless', 'nonetheless'],
+    ['although', 'though'],
+    ['whereas', 'while'],
+    ['alternatively', 'conversely', 'contrastingly', 'contrarily'],
+    ['additionally', 'furthermore', 'moreover', 'besides', 'likewise'],
+    ['therefore', 'thus', 'hence', 'consequently', 'accordingly'],
+    ['because', 'since'],
+    ['may', 'might', 'could'],
+    ['must', 'should'],
+    ['regarding', 'concerning'],
+    ['despite', 'notwithstanding']
   ];
 
   function stemForSemantic(loose) {
@@ -575,11 +582,13 @@
     return loose.endsWith('s');
   }
 
+  const SEMANTIC_EXACT_WORDS = new Set();
   const SEMANTIC_MAP = new Map();
   (function buildSemanticIndex() {
     const tmp = new Map();
     for (let gi = 0; gi < SEMANTIC_GROUPS.length; gi++) {
       for (const raw of SEMANTIC_GROUPS[gi]) {
+        SEMANTIC_EXACT_WORDS.add(raw);
         const keys = new Set([raw, stemForSemantic(raw)]);
         if (raw.length > 4 && raw.endsWith('e')) keys.add(raw.slice(0, -1));
         for (const k of keys) {
@@ -594,6 +603,18 @@
       SEMANTIC_MAP.set(k, Int16Array.from(arr));
     }
   })();
+
+  function getInflectionCode(loose) {
+    if (!loose) return 0;
+    if (IRREGULAR_PLURALS.has(loose)) return 1;
+    // Exact lexical entries in SEMANTIC_GROUPS (e.g. "moving", "unfiltered", "corroborated", "understanding")
+    // keep their lexical base/adjective/noun class so "raw" <-> "unfiltered" and "powerful" <-> "moving" still work!
+    if (SEMANTIC_EXACT_WORDS.has(loose)) return 0;
+    if (loose.length > 5 && loose.endsWith('ing')) return 3;
+    if (loose.length > 4 && (loose.endsWith('ied') || loose.endsWith('ed'))) return 2;
+    if (looksPluralNoun(loose)) return 1;
+    return 0;
+  }
 
   function getSemanticGroups(loose) {
     if (!loose || loose.length < 2) return null;
@@ -627,7 +648,8 @@
    *  - Punctuation MUST match strictly (lead & trail punct identical)
    *  - Leading capitalization MUST match strictly
    *  - Different inflection of the SAME lemma (e.g. "art" vs "arts") -> false
-   *  - Synonyms from shared group with compatible plural/singular form -> true
+   *  - Morphological inflection class (-ed, -ing, -s/plural, base) MUST match strictly
+   *  - Synonyms from shared POS-pure group -> true
    */
   function areSemanticallyEquivalent(wordA, wordB) {
     const sa = normStrict(wordA);
@@ -647,7 +669,8 @@
     const sta = stemForSemantic(la);
     const stb = stemForSemantic(lb);
     if (sta === stb) return false;
-    // Require plural-noun agreement when both are pluralizable nouns
+    // Require exact inflection-class agreement (plural/3sg -s, past -ed, gerund -ing, base)
+    if (getInflectionCode(la) !== getInflectionCode(lb)) return false;
     if (looksPluralNoun(la) !== looksPluralNoun(lb)) return false;
     return sharesSemanticGroup(getSemanticGroups(la), getSemanticGroups(lb));
   }
@@ -800,6 +823,7 @@
           trailPunct: sp.trail,
           isCap: sp.isCap ? 1 : 0,
           isPlural: looksPluralNoun(coreLow) ? 1 : 0,
+          inflectCode: getInflectionCode(coreLow),
           semStem: stemForSemantic(coreLow),
           semGroups: getSemanticGroups(coreLow),
           isContent,
@@ -999,7 +1023,7 @@
     const cwSent = new Uint8Array(n);
     const cwLeadP = semanticLenient ? new Array(n) : null;
     const cwTrailP = semanticLenient ? new Array(n) : null;
-    const cwFlags = semanticLenient ? new Uint8Array(n) : null; // bit 0 = isCap, bit 1 = isPlural
+    const cwFlags = semanticLenient ? new Uint8Array(n) : null; // bit 0 = isCap, bit 1 = isPlural, bits 2..3 = inflectCode
     const cwSemStems = semanticLenient ? new Array(n) : null;
     const cwSemGroups = semanticLenient ? new Array(n) : null;
 
@@ -1011,7 +1035,7 @@
         const coreLow = sp.core.toLowerCase();
         cwLeadP[i] = sp.lead;
         cwTrailP[i] = sp.trail;
-        cwFlags[i] = (sp.isCap ? 1 : 0) | (looksPluralNoun(coreLow) ? 2 : 0);
+        cwFlags[i] = (sp.isCap ? 1 : 0) | (looksPluralNoun(coreLow) ? 2 : 0) | ((getInflectionCode(coreLow) & 3) << 2);
         cwSemStems[i] = stemForSemantic(coreLow);
         cwSemGroups[i] = getSemanticGroups(coreLow);
       }
@@ -1020,7 +1044,7 @@
     const ttStrictArr = new Array(m);
     const ttLooseArr = new Array(m);
     const ttExactWArr = new Int16Array(m);
-    const ttFlagsArr = new Uint8Array(m); // bit 0 = isContent, bit 1 = endsSent, bit 2 = isCap, bit 3 = isPlural
+    const ttFlagsArr = new Uint8Array(m); // bit 0 = isContent, bit 1 = endsSent, bit 2 = isCap, bit 3 = isPlural, bits 4..5 = inflectCode
     const ttLeadP = semanticLenient ? new Array(m) : null;
     const ttTrailP = semanticLenient ? new Array(m) : null;
     const ttSemStemArr = semanticLenient ? new Array(m) : null;
@@ -1036,7 +1060,7 @@
         if (tt.leadPunct !== undefined) {
           ttLeadP[j] = tt.leadPunct;
           ttTrailP[j] = tt.trailPunct;
-          fl |= (tt.isCap ? 4 : 0) | (tt.isPlural ? 8 : 0);
+          fl |= (tt.isCap ? 4 : 0) | (tt.isPlural ? 8 : 0) | (((tt.inflectCode || 0) & 3) << 4);
           ttSemStemArr[j] = tt.semStem;
           ttSemGrpArr[j] = tt.semGroups;
         } else {
@@ -1044,7 +1068,7 @@
           const coreLow = sp.core.toLowerCase();
           ttLeadP[j] = sp.lead;
           ttTrailP[j] = sp.trail;
-          fl |= (sp.isCap ? 4 : 0) | (looksPluralNoun(coreLow) ? 8 : 0);
+          fl |= (sp.isCap ? 4 : 0) | (looksPluralNoun(coreLow) ? 8 : 0) | ((getInflectionCode(coreLow) & 3) << 4);
           ttSemStemArr[j] = stemForSemantic(coreLow);
           ttSemGrpArr[j] = getSemanticGroups(coreLow);
         }
@@ -1111,12 +1135,11 @@
             ttSemGrpArr[jm1] &&
             cLead === ttLeadP[jm1] &&
             cTrail === ttTrailP[jm1] &&
-            (cFl & 1) === ((flags >> 2) & 1) &&
-            ((cFl >> 1) & 1) === ((flags >> 3) & 1) &&
+            (cFl & 15) === ((flags >> 2) & 15) &&
             cSemStem !== ttSemStemArr[jm1] &&
             sharesSemanticGroup(cSemGrp, ttSemGrpArr[jm1])
           ) {
-            // True synonym swap with IDENTICAL punctuation, capitalization, and grammatical number!
+            // True synonym swap with IDENTICAL punctuation, capitalization, grammatical number, and verb inflection!
             const bw = ttExactWArr[jm1];
             diagScore = bw > 6 ? bw - 1 : 5;
             isMatchEdge = 1;
