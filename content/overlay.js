@@ -27,32 +27,52 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.5.0';
+  const VERSION = '3.5.1';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
   const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
   const STORAGE_KEY_IGNORED = `docmatica_ignored_${DOC_ID}`;
 
+  // Dual-layer per-doc persistence: mirrors to docs.google.com window.localStorage AND chrome.storage.local
+  // so blueprints, ignored edits, Pace & Flex settings survive extension uninstall / reinstall!
   const Storage = {
     async get(key) {
+      let extVal;
       try {
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-          return await new Promise(r => chrome.storage.local.get([key], res => r(res[key])));
+          extVal = await new Promise(r => chrome.storage.local.get([key], res => r(res ? res[key] : undefined)));
         }
       } catch (_) {}
+      if (extVal !== undefined && extVal !== null && extVal !== '') {
+        // Mirror back into localStorage so future reinstalls always have the latest copy
+        try { localStorage.setItem(key, JSON.stringify(extVal)); } catch (_) {}
+        return extVal;
+      }
       try {
         const raw = localStorage.getItem(key);
-        return raw ? JSON.parse(raw) : undefined;
-      } catch (_) { return undefined; }
-    },
-    async set(key, val) {
-      try {
-        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-          return await new Promise(r => chrome.storage.local.set({ [key]: val }, r));
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          // Re-hydrate chrome.storage.local after an uninstall/reinstall so popup.js sees it too
+          if (parsed !== undefined && parsed !== null) {
+            try {
+              if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                chrome.storage.local.set({ [key]: parsed });
+              }
+            } catch (_) {}
+            return parsed;
+          }
         }
       } catch (_) {}
+      return extVal;
+    },
+    async set(key, val) {
       try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          await new Promise(r => chrome.storage.local.set({ [key]: val }, r));
+        }
+      } catch (_) {}
     }
   };
 
