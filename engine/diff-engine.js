@@ -561,8 +561,14 @@
     return s;
   }
 
+  const IRREGULAR_PLURALS = new Set([
+    'people', 'men', 'women', 'children', 'lives', 'selves', 'ourselves', 'themselves', 'media', 'data', 'criteria', 'phenomena'
+  ]);
+
   function looksPluralNoun(loose) {
-    if (!loose || loose.length < 4) return false;
+    if (!loose || loose.length < 3) return false;
+    if (IRREGULAR_PLURALS.has(loose)) return true;
+    if (loose.length < 4) return false;
     if (loose.endsWith('ss') || loose.endsWith('us') || loose.endsWith('is') || loose.endsWith('ous') || loose.endsWith('ness') || loose.endsWith('less') || loose.endsWith('ics')) {
       return false;
     }
