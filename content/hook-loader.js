@@ -11,7 +11,7 @@
 
   function isHookReady() {
     try {
-      return Boolean(document.documentElement && document.documentElement.getAttribute('data-docmatica-hook') === '3.3.0');
+      return Boolean(document.documentElement && document.documentElement.getAttribute('data-docmatica-hook') === '3.4.0');
     } catch (_) {
       return false;
     }

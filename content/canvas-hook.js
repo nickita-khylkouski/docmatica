@@ -17,8 +17,9 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.3.0';
-  if (window.__DOCMATICA_HOOK_V33__) return;
+  const HOOK_VERSION = '3.4.0';
+  if (window.__DOCMATICA_HOOK_V34__) return;
+  window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
   window.__DOCMATICA_HOOK_V31__ = true;
   window.__DOCMATICA_HOOK_INSTALLED__ = true;
@@ -54,6 +55,7 @@
   const path2DBoundsMap = new WeakMap();
   const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
   const wordWidthCache = new Map();
+  const fullMetricsCache = new Map();
   let nextCanvasUid = 1;
 
   function bumpCanvasVersion(c) {
@@ -69,6 +71,21 @@
     if (wordWidthCache.size > 8000) wordWidthCache.clear();
     wordWidthCache.set(key, w);
     return w;
+  }
+
+  function measureFullFast(ctx, fontStr, str, fontSize) {
+    const key = fontStr + '\0' + str;
+    let m = fullMetricsCache.get(key);
+    if (m !== undefined) return m;
+    const raw = ctx.measureText(str);
+    m = {
+      width: raw.width,
+      ascent: raw.actualBoundingBoxAscent || fontSize * 0.82,
+      descent: raw.actualBoundingBoxDescent || fontSize * 0.22
+    };
+    if (fullMetricsCache.size > 6000) fullMetricsCache.clear();
+    fullMetricsCache.set(key, m);
+    return m;
   }
 
   function isDocmaticaInternalCanvas(c) {
@@ -285,6 +302,8 @@
 
   let publishRafQueued = false;
   let publishFallbackTimer = null;
+  let publishThrottleTimer = null;
+  let lastPublishTs = 0;
   function schedulePublish(delayMs = 0) {
     if (delayMs > 0) {
       if (publishFallbackTimer) return;
@@ -294,7 +313,22 @@
       }, delayMs);
       return;
     }
-    // Coalesce burst fillText/clearRect calls to 1 snapshot per vsync frame (zero mid-frame thrashing!)
+    // Cancel any pending clear-only debounce when real fillText arrives
+    if (publishFallbackTimer) {
+      clearTimeout(publishFallbackTimer);
+      publishFallbackTimer = null;
+    }
+    // Coalesce burst fillText calls to max ~1 snapshot per 28ms so Google Docs stays buttery smooth!
+    const sinceLast = performance.now() - lastPublishTs;
+    if (sinceLast < 28) {
+      if (!publishThrottleTimer) {
+        publishThrottleTimer = setTimeout(() => {
+          publishThrottleTimer = null;
+          publishSnapshot();
+        }, Math.max(8, 28 - sinceLast));
+      }
+      return;
+    }
     if (publishRafQueued) return;
     publishRafQueued = true;
     const flush = () => {
@@ -335,32 +369,40 @@
 
   function clearBand(c, x, y, w, h, m, st) {
     const runs = ensureFreshCanvas(c);
-    if (!runs.length) return;
+    if (!runs.length) return false;
 
     const rawRect = expandRectBounds(null, m, x, y, w, h);
     const effective = st && st.curClip ? intersectRect(rawRect, st.curClip) : rawRect;
-    if (!effective) return;
+    if (!effective) return false;
 
     const cw = effective.right - effective.left;
     const ch = effective.bottom - effective.top;
-    if (cw <= 1 || ch <= 1) return;
+    if (cw <= 1 || ch <= 1) return false;
 
     // If an unmeasured Path2D clip is active, NEVER wipe the whole page on a full-canvas clear!
     if (st && st.hasUnknownClip && !st.curClip && cw >= c.width * 0.45 && ch >= c.height * 0.35) {
-      return;
+      return false;
     }
 
     // Exact geometric overlap against the post-clip clear rect (never wipes untouched lines above!)
-    const filtered = runs.filter(r => {
+    let writeIdx = 0;
+    const len = runs.length;
+    for (let i = 0; i < len; i++) {
+      const r = runs[i];
       const ovX = Math.min(r.rawX + r.rawW, effective.right) - Math.max(r.rawX, effective.left);
       const ovY = Math.min(r.rawY + r.rawH, effective.bottom) - Math.max(r.rawY, effective.top);
-      if (ovX <= 0 || ovY <= 0) return true;
-      return !(ovY >= r.rawH * 0.35 && ovX >= r.rawW * 0.25);
-    });
-    if (filtered.length !== runs.length) {
-      canvasWordsMap.set(c, filtered);
-      bumpCanvasVersion(c);
+      const hit = ovX > 0 && ovY > 0 && ovY >= r.rawH * 0.35 && ovX >= r.rawW * 0.25;
+      if (!hit) {
+        if (writeIdx !== i) runs[writeIdx] = r;
+        writeIdx++;
+      }
     }
+    if (writeIdx !== len) {
+      runs.length = writeIdx;
+      bumpCanvasVersion(c);
+      return true;
+    }
+    return false;
   }
 
   function safePatch(proto, prop, wrap) {
@@ -533,8 +575,9 @@
         const c = this.canvas;
         if (c && !isDocmaticaInternalCanvas(c) && canvasWordsMap.has(c)) {
           const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-          clearBand(c, x, y, w, h, m, getCtxState(this));
-          if (c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish();
+          const removed = clearBand(c, x, y, w, h, m, getCtxState(this));
+          // Debounce clear-only publishes by 55ms so intermediate cleared frames before fillText NEVER flash!
+          if (removed && c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish(55);
         }
       } catch (_) {}
       return origClearRect.apply(this, arguments);
@@ -548,8 +591,8 @@
           const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
           if (gco === 'source-over' && alpha >= 0.85 && isWhiteColor(this.fillStyle)) {
             const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-            clearBand(c, x, y, w, h, m, getCtxState(this));
-            if (c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish();
+            const removed = clearBand(c, x, y, w, h, m, getCtxState(this));
+            if (removed && c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish(55);
           }
         }
       } catch (_) {}
@@ -573,9 +616,9 @@
           const scaleY = Math.hypot(m.c, m.d) || 1;
           const fontStr = this.font || '15px Arial';
           const fontSize = parseFontSize(fontStr);
-          const fullMetrics = this.measureText(str);
-          const ascent = fullMetrics.actualBoundingBoxAscent || fontSize * 0.82;
-          const descent = fullMetrics.actualBoundingBoxDescent || fontSize * 0.22;
+          const fullMetrics = measureFullFast(this, fontStr, str, fontSize);
+          const ascent = fullMetrics.ascent;
+          const descent = fullMetrics.descent;
 
           const totalUserW = maxWidth !== undefined ? Math.min(fullMetrics.width, maxWidth) : fullMetrics.width;
           const widthCompression = fullMetrics.width > 0 ? totalUserW / fullMetrics.width : 1;
@@ -993,7 +1036,20 @@
     }
   }
 
+  let lastPublishedSigByUid = new Map();
+  let lastPublishedPageOrder = '';
+
+  function computeLinesSig(lines) {
+    let s = '';
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      s += Math.round(l.baseY) + ':' + l.text + '\n';
+    }
+    return s;
+  }
+
   function publishSnapshot(includeModel = false) {
+    lastPublishTs = performance.now();
     markHookDom('data-docmatica-hook', HOOK_VERSION);
     let pages = [];
     let canvasCount = 0;
@@ -1014,6 +1070,34 @@
     const sendModel = Boolean(cachedInitialModelText && (includeModel || !modelTextSent));
     if (sendModel) modelTextSent = true;
 
+    // Skip redundant snapshots when text content & page geometry are 100% identical (e.g. blue selection drags!)
+    const pageOrder = pages.map(p => `${p.uid}:${Math.round(p.width)}x${Math.round(p.height)}:${p.tileTopPx}`).join('|');
+    let anyChanged = includeModel || sendModel || pageOrder !== lastPublishedPageOrder;
+    const outPages = [];
+    const nextSigMap = new Map();
+    for (const p of pages) {
+      const sig = computeLinesSig(p.lines);
+      nextSigMap.set(p.uid, sig);
+      const prevSig = lastPublishedSigByUid.get(p.uid);
+      if (!includeModel && prevSig === sig) {
+        outPages.push({
+          uid: p.uid,
+          unchanged: true,
+          tileTopPx: p.tileTopPx,
+          screenTop: p.screenTop,
+          width: p.width,
+          height: p.height,
+          linePitch: p.linePitch
+        });
+      } else {
+        anyChanged = true;
+        outPages.push(p);
+      }
+    }
+    if (!anyChanged && snapshotSeq > 0) return;
+    lastPublishedSigByUid = nextSigMap;
+    lastPublishedPageOrder = pageOrder;
+
     emitToOverlay({
       __docmatica: true,
       type: 'DOCMATICA_CANVAS_SNAPSHOT',
@@ -1024,7 +1108,7 @@
       errors: hookErrors.slice(0, 5),
       canvasCount,
       modelText: sendModel ? cachedInitialModelText : '',
-      pages,
+      pages: outPages,
       diag: {
         hookVersion: HOOK_VERSION,
         canvases: canvasCount,

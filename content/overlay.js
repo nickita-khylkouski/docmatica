@@ -1,26 +1,13 @@
 /**
- * DocMatica v3.2 — Clean Litematica-Style Schematic Overlay, In-Canvas Reflow & Reflective Pacing
+ * DocMatica v3.4 — Clean Litematica-Style Schematic Overlay, In-Canvas Reflow & Reflective Pacing
  *
- * Designed from first principles for calm, effortless human drafting on Google Docs:
- *  - Zero-regex semi-global stream-DP alignment across pages (`engine/diff-engine.js`)
- *  - True in-canvas reflow expansion on hover & typing:
- *      • Hover over any replace (`›`), insert/suffix (`+`), or missing-paragraph gap — or type
- *        at your blinking cursor — and the target text unfolds directly inside Google Docs'
- *        `<canvas>`, blitting following words (preserving native italics, bold, kerning, and
- *        comment highlights) and shifting lower paragraphs & markers in 60fps lockstep.
- *  - Reflective Pacing (toggleable via `Pace` / `Alt+P`, Natural / Balanced cadence):
- *      • Clause-by-clause reveal horizon (~4-8 words / natural clause) with a subtle inline
- *        circular thinking-pause countdown ring between phrases and sentences (click or `Alt+Space`
- *        to skip early).
- *      • Quiet paragraph reread checkpoint (~8-15s review beat) after completing a paragraph.
- *      • Subtle monochrome cadence indicator dot in the toolbar reflecting your live drafting rhythm.
- *  - Distinct, clutter-free visual grammar:
- *      • Pure delete = red strikethrough (+ hover `Delete` pill)
- *      • Replace     = red strikethrough + dotted blue underline + blue `›` pip
- *      • Insert / suffix / missing paragraph = crisp blue `+` tick
- *      • Already-matched ("keep") paragraphs stay completely clean (no `✓` badge clutter)
- *  - Scroll-anchored at 120Hz inside `.kix-appview-editor` (`#docmatica-scroll-host`)
- *  - `Alt+N` jumps smoothly to the next unfinished edit; `Alt+V` cycles Edit | Preview | Off.
+ * Designed from first principles for calm, effortless human revision on Google Docs:
+ *  - Zero-regex anchor-split stream-DP alignment (< 2-5ms) + Canvas-rendered static marks layer
+ *  - True in-canvas reflow expansion on hover & typing with multiply blitting (zero glyph clipping)
+ *  - Character-level surgical diffs (green added letters + red deleted letters) & pure additive prefixes
+ *  - Revision-first Reflective Pacing with slower cadence and clockwise-filling countdown circle
+ *  - Session Activity Logger (`Logs` toggle + `Copy`) for agent debugging
+ *  - Hidden/off by default on doc load — open anytime via Google Docs Tools → Diagram
  *
  * Strictly read-only on Google Docs — never mutates your document or hijacks your keyboard.
  */
@@ -40,9 +27,9 @@
   }
 
   const DOC_ID = getDocId();
+  const VERSION = '3.4.0';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
-  const STORAGE_KEY_HIDDEN = `docmatica_hidden_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
   const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
 
@@ -69,10 +56,9 @@
   };
 
   const state = {
-    viewMode: 'live',       // 'live' | 'updated' | 'real'
+    viewMode: 'live',       // 'live' | 'updated'
     lastActiveViewMode: 'live',
-    isHidden: false,
-    showAllTags: false,
+    isHidden: true,         // Default OFF on doc load — reopen via Tools -> Diagram
     semanticLenient: true,
     targetText: '',
     modelText: '',
@@ -86,7 +72,6 @@
     fullBlueprint: null,
     liveParaOverrides: new Map(),
     hoverTargets: [],       // passive hover hitboxes in active-layer coords
-    visibleEdits: [],       // ordered visible edit spots for Next Edit compass
     lastGhost: null,        // { paraIdx, rawLen } for completion ✓ pulse
     lastMouse: { x: -9999, y: -9999 },
     isMouseDown: false,
@@ -94,17 +79,29 @@
     activeHoverKind: null,
     hoverLeaveTimer: null,
     lastKeystrokeTs: 0,
-    cursorCollapseByPointer: false,
     animKey: null,
     animProgress: 0,
     animTarget: 0,
     animStartTs: 0,
     animStartVal: 0,
-    animDurationMs: 145,
+    animDurationMs: 120,
     animRaf: null,
     activeLayout: null,
     animCanvasEl: null,
     animBindings: [],
+    perf: {
+      dpSamples: [],
+      renderSamples: [],
+      paintSamples: []
+    },
+    logs: {
+      enabled: false,
+      startTs: 0,
+      entries: [],
+      lastCaretSig: '',
+      lastWordsArr: [],
+      lastSpanCount: -1
+    },
     pace: {
       enabled: true,
       horizonParaIdx: -1,
@@ -131,9 +128,65 @@
       cadenceState: 'idle',
       activeRingProgress: null,
       activeRingSec: null,
-      activeBeat: null
+      activeBeat: null,
+      prevMatchedTotal: -1,
+      revisedSincePause: 0,
+      lastActiveEditKey: ''
     }
   };
+
+  function recordPerfSample(bucket, ms) {
+    const arr = state.perf[bucket];
+    if (!arr) return;
+    arr.push(ms);
+    if (arr.length > 60) arr.shift();
+  }
+
+  function avgMax(arr) {
+    if (!arr || !arr.length) return { avg: 0, max: 0 };
+    let sum = 0, mx = 0;
+    for (let i = 0; i < arr.length; i++) {
+      sum += arr[i];
+      if (arr[i] > mx) mx = arr[i];
+    }
+    return { avg: sum / arr.length, max: mx };
+  }
+
+  function formatRelTs(ms) {
+    const totalMs = Math.max(0, Math.round(ms));
+    const min = Math.floor(totalMs / 60000);
+    const sec = Math.floor((totalMs % 60000) / 1000);
+    const rem = totalMs % 1000;
+    return `+${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(rem).padStart(3, '0')}`;
+  }
+
+  function logEvent(kind, detail) {
+    if (!state.logs.enabled) return;
+    const now = Date.now();
+    if (!state.logs.startTs) state.logs.startTs = now;
+    state.logs.entries.push({
+      rel: formatRelTs(now - state.logs.startTs),
+      kind,
+      detail: String(detail || '')
+    });
+    if (state.logs.entries.length > 1200) {
+      state.logs.entries.splice(0, 200);
+    }
+    updateLogsButtonUi();
+  }
+
+  function buildAgentLogText() {
+    const dp = avgMax(state.perf.dpSamples);
+    const ren = avgMax(state.perf.renderSamples);
+    const pnt = avgMax(state.perf.paintSamples);
+    const header = [
+      `# DocMatica Session Log (v${VERSION})`,
+      `# doc=${DOC_ID} | mode=${state.viewMode} | flex=${state.semanticLenient ? 'ON' : 'OFF'} | pace=${state.pace.enabled ? 'ON' : 'OFF'} | pages=${state.pages.length} | events=${state.logs.entries.length}`,
+      `# perf: dp=${dp.avg.toFixed(2)}ms(max ${dp.max.toFixed(1)}ms) render=${ren.avg.toFixed(2)}ms(max ${ren.max.toFixed(1)}ms) paint=${pnt.avg.toFixed(2)}ms(max ${pnt.max.toFixed(1)}ms)`
+    ];
+    const lines = state.logs.entries.map(e => `[${e.rel}] ${e.kind} | ${e.detail}`);
+    return header.concat(lines).join('\n');
+  }
 
   function sendToMain(type) {
     try {
@@ -269,170 +322,69 @@
       z-index: 26;
     }
 
-    /* Editorial red-pencil strikethrough directly over words to delete */
-    .dm-del-box {
+    /* Seamless per-page Retina marks canvas (0 DOM nodes per edit!) & reflow compositor canvas */
+    .dm-marks-canvas {
       position: fixed;
-      background: rgba(220, 38, 38, 0.13);
-      border-radius: 2px;
       pointer-events: none;
       z-index: 2;
-      transition: background 110ms ease;
     }
-    .dm-del-box::after {
-      content: '';
-      position: absolute;
-      left: 0;
-      right: 0;
-      top: 52%;
-      height: 1.75px;
-      background: rgba(220, 38, 38, 0.85);
-    }
-    .dm-del-box.dm-hovered {
-      background: rgba(220, 38, 38, 0.22);
-    }
-
-    /* Distinct replace styling: ORANGE highlight + orange strike + dotted orange underline + orange › pip */
-    .dm-del-box.dm-rep-box {
-      background: rgba(234, 88, 12, 0.13);
-      border-bottom: 1.5px dotted rgba(234, 88, 12, 0.55);
-    }
-    .dm-del-box.dm-rep-box::after {
-      background: rgba(234, 88, 12, 0.85);
-    }
-    .dm-del-box.dm-rep-box.dm-hovered {
-      background: rgba(234, 88, 12, 0.21);
-      border-bottom-color: rgba(234, 88, 12, 0.92);
-    }
-    .dm-del-box.dm-rep-end::before {
-      content: '›';
-      position: absolute;
-      top: -9px;
-      right: -5px;
-      width: 12px;
-      height: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-      font-size: 10px;
-      font-weight: 700;
-      line-height: 1;
-      color: #ffffff;
-      background: #ea580c;
-      border-radius: 2px;
-      box-shadow: 0 1px 2px rgba(234, 88, 12, 0.28);
-      transition: opacity 100ms ease;
-    }
-    .dm-del-box.dm-rep-end.dm-expanded::before {
-      opacity: 0;
-    }
-
-    /* Subtle pure-delete confirmation pill shown only on hover over a pure delete */
-    .dm-del-hover-pill {
-      position: fixed;
-      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-      font-size: 9.5px;
-      font-weight: 600;
-      line-height: 1.15;
-      color: #ffffff;
-      background: #b91c1c;
-      border-radius: 3px;
-      padding: 1.5px 5.5px;
-      white-space: nowrap;
-      pointer-events: none;
-      z-index: 8;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
-    }
-
-    /* Blueprint insertion tick: GREEN for additions & missing-paragraph gaps */
-    .dm-ins-tick {
-      position: fixed;
-      width: 1.5px;
-      background: #16a34a;
-      pointer-events: none;
-      z-index: 3;
-      transition: background 110ms ease;
-    }
-    .dm-ins-tick::before {
-      content: '+';
-      position: absolute;
-      top: -10px;
-      left: -5.25px;
-      width: 12px;
-      height: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 9.5px;
-      font-weight: 700;
-      line-height: 1;
-      color: #ffffff;
-      background: #16a34a;
-      border-radius: 2px;
-      box-shadow: 0 1px 2px rgba(22, 163, 74, 0.28);
-    }
-    .dm-ins-tick.dm-hovered {
-      background: #15803d;
-    }
-    .dm-ins-tick.dm-hovered::before {
-      background: #15803d;
-      transform: scale(1.08);
-    }
-    .dm-ins-tick.dm-expanded {
-      opacity: 0;
-    }
-
-    /* Direct inline GREEN character badge for missing hyphens ("-") & punctuation (",", ".") */
-    .dm-ins-char {
-      position: fixed;
-      display: inline-flex;
-      align-items: flex-end;
-      justify-content: center;
-      font-weight: 700;
-      line-height: 1.08;
-      color: #15803d;
-      background: rgba(22, 163, 74, 0.16);
-      border-bottom: 1.5px solid rgba(22, 163, 74, 0.65);
-      border-radius: 2px;
-      padding: 0 2px 1px;
-      min-width: 7px;
-      pointer-events: none;
-      z-index: 4;
-      transition: background 100ms ease, transform 100ms ease;
-    }
-    .dm-ins-char.dm-hovered {
-      background: rgba(22, 163, 74, 0.24);
-      color: #166534;
-    }
-    .dm-ins-char.dm-expanded {
-      opacity: 0;
-    }
-
-    /* Seamless in-canvas reflow compositor canvas (sits over kixCanvas, below edit marks) */
     .dm-expand-canvas {
       position: fixed;
       pointer-events: none;
       z-index: 1;
     }
 
-    /* Optional paper tags above edits when Tags is ON */
-    .dm-interline {
-      position: fixed;
-      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-      font-size: 10px;
-      font-weight: 500;
-      line-height: 1.2;
+    /* Toolbar mini filling ring inside Pace button */
+    .dm-tb-ring {
+      width: 13px;
+      height: 13px;
+      transform: rotate(-90deg);
+      flex-shrink: 0;
+      display: none;
+    }
+    .dm-tb-ring.show {
+      display: inline-block;
+    }
+    .dm-tb-ring .dm-ring-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.25);
+      stroke-width: 2.2;
+    }
+    .dm-tb-ring .dm-ring-arc {
+      fill: none;
+      stroke: #4ade80;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+    }
+    .dm-pill-btn:not(.active) .dm-tb-ring .dm-ring-track {
+      stroke: #e4e4df;
+    }
+    .dm-pill-btn:not(.active) .dm-tb-ring .dm-ring-arc {
+      stroke: #18181b;
+    }
+    .dm-logs-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #c4c4be;
+      display: inline-block;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+    .dm-pill-btn.active .dm-logs-dot {
+      background: #ef4444;
+      box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
+    }
+    .dm-pill-btn.logs-copy-btn {
+      border-color: var(--dm-rule);
       color: var(--dm-ink);
-      background: var(--dm-paper);
-      border: 1px solid var(--dm-rule);
-      border-radius: 3px;
-      padding: 1px 5px;
-      white-space: nowrap;
-      max-width: 240px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      pointer-events: none;
-      z-index: 4;
+      background: var(--dm-paper-subtle);
+      font-size: 11px;
+      padding: 3px 7px;
+    }
+    .dm-pill-btn.logs-copy-btn:hover {
+      border-color: #000000;
+      background: #ffffff;
     }
 
     /* Quiet ink completion confirmation */
@@ -999,11 +951,10 @@
     </div>
     <div id="dm-fx-layer"></div>
     <div id="dm-hover-root"></div>
-    <div id="dm-bar">
+    <div id="dm-bar" class="dm-hidden">
       <div class="dm-seg" id="dm-view-seg">
         <button data-v="live" class="on" title="Live schematic overlay (Alt+V)">Edit</button>
         <button data-v="updated" title="Clean paper preview of target draft (Alt+V)">Preview</button>
-        <button data-v="real" title="Hide overlay (Alt+V)">Off</button>
       </div>
       <div class="dm-div"></div>
       <div class="dm-meter">
@@ -1011,13 +962,19 @@
         <span class="dm-pct" id="dm-pct">0%</span>
       </div>
       <div class="dm-div"></div>
-      <button class="dm-pill-btn next-btn" id="dm-next-btn" title="Jump to next edit (Alt+N)">Next</button>
-      <button class="dm-pill-btn" id="dm-hints-btn" title="Show inline tags above edits">Tags</button>
-      <button class="dm-pill-btn pace-btn active" id="dm-pace-btn" title="Reflective pacing ON — Natural cadence (Alt+P)">
+      <button class="dm-pill-btn pace-btn active" id="dm-pace-btn" title="Reflective pacing ON — Revision cadence (Alt+P)">
         <span class="dm-cadence-dot idle" id="dm-cadence-dot"></span>
-        <span>Pace</span>
+        <svg class="dm-tb-ring" id="dm-tb-ring" viewBox="0 0 16 16" aria-hidden="true">
+          <circle class="dm-ring-track" cx="8" cy="8" r="5.5"></circle>
+          <circle class="dm-ring-arc" id="dm-tb-ring-arc" cx="8" cy="8" r="5.5" stroke-dasharray="34.558" stroke-dashoffset="34.558"></circle>
+        </svg>
+        <span id="dm-pace-lbl">Pace</span>
       </button>
-      <button class="dm-pill-btn active" id="dm-flex-btn" title="Semantic leniency ON — allow synonyms like fields ≈ dimensions (Alt+L)">Flex</button>
+      <button class="dm-pill-btn active" id="dm-flex-btn" title="Semantic leniency ON — allow synonyms like beneficial ≈ better (Alt+L)">Flex</button>
+      <button class="dm-pill-btn" id="dm-logs-btn" title="Record doc activity &amp; perf logs to share with an agent">
+        <span class="dm-logs-dot"></span><span>Logs</span>
+      </button>
+      <button class="dm-pill-btn logs-copy-btn" id="dm-logs-copy-btn" style="display:none" title="Copy recorded session logs to clipboard">Copy (0)</button>
       <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
       <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
       <div class="dm-div"></div>
@@ -1026,10 +983,10 @@
     <div id="dm-reread-pill" role="status" aria-live="polite">
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <circle class="dm-ring-track" cx="8" cy="8" r="5.5"></circle>
-        <circle class="dm-ring-arc" id="dm-reread-arc" cx="8" cy="8" r="5.5" stroke-dasharray="34.558" stroke-dashoffset="0"></circle>
+        <circle class="dm-ring-arc" id="dm-reread-arc" cx="8" cy="8" r="5.5" stroke-dasharray="34.558" stroke-dashoffset="34.558"></circle>
       </svg>
       <span class="dm-reread-text" id="dm-reread-text">Reread paragraph · check flow</span>
-      <span class="dm-reread-sec" id="dm-reread-sec">12s</span>
+      <span class="dm-reread-sec" id="dm-reread-sec">18s</span>
       <button class="dm-reread-skip" id="dm-reread-skip" title="Continue now (Alt+Space)">Skip</button>
     </div>
     <div id="dm-moves-pop"></div>
@@ -1044,10 +1001,13 @@
   const $updatedSheet = shadow.getElementById('dm-updated-sheet');
   const $fill = shadow.getElementById('dm-fill');
   const $pct = shadow.getElementById('dm-pct');
-  const $nextBtn = shadow.getElementById('dm-next-btn');
-  const $hintsBtn = shadow.getElementById('dm-hints-btn');
   const $paceBtn = shadow.getElementById('dm-pace-btn');
+  const $paceLbl = shadow.getElementById('dm-pace-lbl');
+  const $tbRing = shadow.getElementById('dm-tb-ring');
+  const $tbRingArc = shadow.getElementById('dm-tb-ring-arc');
   const $flexBtn = shadow.getElementById('dm-flex-btn');
+  const $logsBtn = shadow.getElementById('dm-logs-btn');
+  const $logsCopyBtn = shadow.getElementById('dm-logs-copy-btn');
   const $cadenceDot = shadow.getElementById('dm-cadence-dot');
   const $rereadPill = shadow.getElementById('dm-reread-pill');
   const $rereadArc = shadow.getElementById('dm-reread-arc');
@@ -1060,6 +1020,16 @@
   const $toast = shadow.getElementById('dm-toast');
   const $bar = shadow.getElementById('dm-bar');
   const $hideBtn = shadow.getElementById('dm-hide-btn');
+
+  function updateLogsButtonUi() {
+    if ($logsBtn) $logsBtn.classList.toggle('active', state.logs.enabled);
+    if ($logsCopyBtn) {
+      const cnt = state.logs.entries.length;
+      const show = state.logs.enabled || cnt > 0;
+      $logsCopyBtn.style.display = show ? 'inline-block' : 'none';
+      $logsCopyBtn.textContent = `Copy (${cnt})`;
+    }
+  }
   const measureCanvas = document.createElement('canvas');
   measureCanvas.dataset.docmaticaInternal = '1';
   const measureCtx = measureCanvas.getContext('2d');
@@ -1093,7 +1063,7 @@
   const SCROLL_CSS = CSS
     .replace(/#dm-live-layer\s*\{[\s\S]*?\}/, '#dm-scroll-live { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; }')
     .replace(/#dm-fx-layer\s*\{[\s\S]*?\}/, '#dm-scroll-fx { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: 26; }')
-    .replace(/(\.dm-(?:del-box|del-hover-pill|ins-tick|ins-char|interline|expand-canvas|done-pop|focus-ring|p-badge|pace-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
+    .replace(/(\.dm-(?:marks-canvas|expand-canvas|done-pop|focus-ring|pace-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
 
   let scrollHost = null;
   let scrollShadow = null;
@@ -1556,22 +1526,25 @@
   function computePauseDurationMs(boundaryKind, cadenceState) {
     let base, jitter;
     if (boundaryKind === 'sentence') {
-      base = 4600;
-      jitter = 1900; // ~4.6-6.5s natural breath between sentences
+      base = 9500;
+      jitter = 3500; // ~9.5-13.0s thoughtful revision breath between sentences
+    } else if (boundaryKind === 'revision') {
+      base = 5500;
+      jitter = 2500; // ~5.5-8.0s calm revision beat between edits
     } else if (boundaryKind === 'clause') {
-      base = 3400;
-      jitter = 1700; // ~3.4-5.1s at commas/clauses
+      base = 6500;
+      jitter = 2500; // ~6.5-9.0s at commas/clauses
     } else {
-      base = 2800;
-      jitter = 1400; // ~2.8-4.2s between longer phrases
+      base = 5500;
+      jitter = 2200; // ~5.5-7.7s between phrases
     }
-    if (cadenceState === 'fast') base += 650;
+    if (cadenceState === 'fast') base += 1200;
     return Math.round(base + Math.random() * jitter);
   }
 
   function computeRereadDurationMs(wordCount) {
-    const scaled = 8500 + Math.min(4000, Math.max(0, (wordCount || 40) * 28));
-    return Math.round(scaled + Math.random() * 2000); // ~8.5-14.5s natural reread beat
+    const scaled = 15000 + Math.min(5000, Math.max(0, (wordCount || 40) * 40));
+    return Math.round(scaled + Math.random() * 2500); // ~15-22.5s thoughtful reread checkpoint
   }
 
   function clearClausePause(preserveFromIdx = false) {
@@ -1588,6 +1561,7 @@
     p.activeBeat = null;
     p.activeRingProgress = null;
     p.activeRingSec = null;
+    updateToolbarPaceRing(0, 0, false);
     stopPaceAnimationLoopIfIdle();
   }
 
@@ -1602,7 +1576,24 @@
     p.rereadUntilTs = 0;
     p.rereadDurationMs = 0;
     if ($rereadPill) $rereadPill.classList.remove('show');
+    updateToolbarPaceRing(0, 0, false);
     stopPaceAnimationLoopIfIdle();
+  }
+
+  function updateToolbarPaceRing(elapsedFrac, remSec, active) {
+    if (!$tbRing || !$tbRingArc || !$cadenceDot || !$paceLbl) return;
+    if (active) {
+      $cadenceDot.style.display = 'none';
+      $tbRing.classList.add('show');
+      // Clockwise FILL IN: 0% -> 100% (dashoffset goes from CIRCUMFERENCE -> 0)
+      const clamped = Math.max(0, Math.min(1, elapsedFrac));
+      $tbRingArc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - clamped)).toFixed(2));
+      $paceLbl.textContent = `Pace · ${Math.max(1, remSec)}s`;
+    } else {
+      $tbRing.classList.remove('show');
+      $cadenceDot.style.display = '';
+      $paceLbl.textContent = 'Pace';
+    }
   }
 
   function stopPaceAnimationLoopIfIdle() {
@@ -1622,40 +1613,56 @@
     if (state.isHidden || state.viewMode !== 'live' || !p.enabled) {
       p.pauseRaf = null;
       if ($rereadPill) $rereadPill.classList.remove('show');
+      updateToolbarPaceRing(0, 0, false);
       return;
     }
 
     let keepRunning = false;
+    let tbShown = false;
 
-    // 1. Update floating paragraph reread checkpoint pill
+    // 1. Update floating paragraph reread checkpoint pill (fills clockwise 0% -> 100%)
     if (p.rereadUntilTs > now && p.rereadDurationMs > 0) {
       keepRunning = true;
       const remMs = Math.max(0, p.rereadUntilTs - now);
-      const frac = Math.min(1, remMs / p.rereadDurationMs);
+      const elapsedFrac = Math.max(0, Math.min(1, 1 - remMs / p.rereadDurationMs));
+      const remSec = Math.max(1, Math.ceil(remMs / 1000));
       if ($rereadArc) {
-        $rereadArc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - frac)).toFixed(2));
+        $rereadArc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - elapsedFrac)).toFixed(2));
       }
       if ($rereadSec) {
-        $rereadSec.textContent = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
+        $rereadSec.textContent = `${remSec}s`;
       }
       if ($rereadPill && !$rereadPill.classList.contains('show')) {
         $rereadPill.classList.add('show');
       }
+      updateToolbarPaceRing(elapsedFrac, remSec, true);
+      tbShown = true;
     } else if ($rereadPill && $rereadPill.classList.contains('show')) {
       $rereadPill.classList.remove('show');
     }
 
-    // 2. Update active inline thinking/reread countdown ring beside caret
-    if (p.activeBeat && p.activeBeat.untilTs > now && p.activeBeat.durationMs > 0) {
+    // 2. Update active inline thinking/revision countdown ring beside caret (fills clockwise 0% -> 100%)
+    const activeUntil = p.activeBeat ? p.activeBeat.untilTs : p.pauseUntilTs;
+    const activeDur = p.activeBeat ? p.activeBeat.durationMs : p.pauseDurationMs;
+    if (activeUntil > now && activeDur > 0) {
       keepRunning = true;
-      const remMs = Math.max(0, p.activeBeat.untilTs - now);
-      const frac = Math.min(1, remMs / p.activeBeat.durationMs);
+      const remMs = Math.max(0, activeUntil - now);
+      const elapsedFrac = Math.max(0, Math.min(1, 1 - remMs / activeDur));
+      const remSec = Math.max(1, Math.ceil(remMs / 1000));
       if (p.activeRingProgress && p.activeRingProgress.isConnected) {
-        p.activeRingProgress.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - frac)).toFixed(2));
+        p.activeRingProgress.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - elapsedFrac)).toFixed(2));
       }
       if (p.activeRingSec && p.activeRingSec.isConnected) {
-        p.activeRingSec.textContent = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
+        p.activeRingSec.textContent = `${remSec}s`;
       }
+      if (!tbShown) {
+        updateToolbarPaceRing(elapsedFrac, remSec, true);
+        tbShown = true;
+      }
+    }
+
+    if (!tbShown) {
+      updateToolbarPaceRing(0, 0, false);
     }
 
     if (keepRunning) {
@@ -1677,9 +1684,11 @@
     const dur = computePauseDurationMs(boundaryKind, p.cadenceState);
     p.pauseDurationMs = dur;
     p.pauseUntilTs = Date.now() + dur;
-    p.pauseKind = boundaryKind === 'sentence' ? 'sentence' : 'clause';
-    p.pauseLabel = boundaryKind === 'sentence' ? 'Pause' : 'Think';
+    p.pauseKind = boundaryKind === 'sentence' ? 'sentence' : boundaryKind === 'revision' ? 'revision' : 'clause';
+    p.pauseLabel = boundaryKind === 'sentence' ? 'Pause' : 'Next';
     p.pauseFromTokenIdx = fromTokenIdx;
+    p.revisedSincePause = 0;
+    logEvent('pace', `pause_start kind=${p.pauseKind} dur=${dur}ms fromTok=${fromTokenIdx}`);
     p.pauseTimer = setTimeout(() => {
       p.pauseTimer = null;
       p.pauseUntilTs = 0;
@@ -1687,7 +1696,9 @@
       p.pauseKind = '';
       p.pauseLabel = '';
       p.activeBeat = null;
+      updateToolbarPaceRing(0, 0, false);
       updateCadenceIndicator();
+      logEvent('pace', 'pause_done');
       if (!state.isHidden && state.viewMode === 'live') {
         scheduleRender();
       }
@@ -1705,6 +1716,7 @@
     p.rereadParaLabel = targetPara.label || 'paragraph';
     p.rereadDurationMs = dur;
     p.rereadUntilTs = Date.now() + dur;
+    logEvent('pace', `reread_start para=${p.rereadParaLabel} dur=${dur}ms`);
     if ($rereadText) {
       $rereadText.textContent = `Reread ${p.rereadParaLabel} · check flow`;
     }
@@ -1712,7 +1724,7 @@
       $rereadSec.textContent = `${Math.ceil(dur / 1000)}s`;
     }
     if ($rereadArc) {
-      $rereadArc.setAttribute('stroke-dashoffset', '0');
+      $rereadArc.setAttribute('stroke-dashoffset', PACE_RING_CIRCUMFERENCE.toFixed(2));
     }
     if ($rereadPill && !state.isHidden && state.viewMode === 'live') {
       $rereadPill.classList.add('show');
@@ -1720,6 +1732,7 @@
     p.rereadTimer = setTimeout(() => {
       clearRereadBeat();
       updateCadenceIndicator();
+      logEvent('pace', 'reread_done');
       if (!state.isHidden && state.viewMode === 'live') {
         scheduleRender();
       }
@@ -1733,6 +1746,7 @@
     const now = Date.now();
     const hadAny = p.pauseUntilTs > now || p.rereadUntilTs > now;
     if (!hadAny) return false;
+    logEvent('pace', 'pause_skip');
     clearClausePause(true);
     clearRereadBeat();
     updateCadenceIndicator();
@@ -1874,29 +1888,42 @@
     return txt;
   }
 
+  function trackRevisionProgressForPace(stream) {
+    const p = state.pace;
+    if (!p.enabled || !stream || !stream.alignment) return;
+    const now = Date.now();
+    const matched = stream.alignment.stats ? stream.alignment.stats.matched : 0;
+    if (p.prevMatchedTotal >= 0 && matched > p.prevMatchedTotal && p.lastTypingTs > 0 && now - p.lastTypingTs < 12000) {
+      p.revisedSincePause += (matched - p.prevMatchedTotal);
+      // Revision-first trigger: after revising >= 3 words in a short burst and not already paused,
+      // arm a calm revision thinking beat so the user actually hits Pace while revising!
+      if (p.revisedSincePause >= 3 && p.pauseUntilTs <= now && p.rereadUntilTs <= now) {
+        startClausePause('revision', -1);
+      }
+    }
+    p.prevMatchedTotal = matched;
+  }
+
   function applyReflectivePacing(ghostPlan) {
     const p = state.pace;
-    if (!p.enabled || !ghostPlan || ghostPlan.mode !== 'inline' || !ghostPlan.expansionReq) {
-      p.activeBeat = null;
-      return null;
-    }
-    const tokens = ghostPlan.ghostTokens;
-    if (!tokens || !tokens.length) {
+    if (!p.enabled || !ghostPlan || (ghostPlan.mode !== 'inline' && ghostPlan.mode !== 'touching-replace') || !ghostPlan.expansionReq) {
+      // If user just finished an active edit (transitioned to complete after typing), arm a revision beat!
+      if (p.enabled && ghostPlan && ghostPlan.mode === 'complete' && p.lastActiveEditKey && p.lastTypingTs > 0 && Date.now() - p.lastTypingTs < 8000) {
+        if (p.revisedSincePause >= 2 && p.pauseUntilTs <= Date.now() && p.rereadUntilTs <= Date.now()) {
+          startClausePause('revision', -1);
+        }
+        p.lastActiveEditKey = '';
+      }
       p.activeBeat = null;
       return null;
     }
 
     const now = Date.now();
     const paraIdx = ghostPlan.paraIdx;
-    const firstTok = tokens[0];
-    const firstIdx = typeof firstTok === 'object' && typeof firstTok.idx === 'number' ? firstTok.idx : -1;
-    if (firstIdx < 0) {
-      p.activeBeat = null;
-      return null;
-    }
+    const editKey = ghostPlan.expansionReq.key || '';
 
     // 1. If a paragraph reread checkpoint is active and user moved to a different paragraph,
-    //    gently hold back the next paragraph behind a clickable inline reread ring!
+    //    hold back the next paragraph behind a filling inline reread ring!
     if (p.rereadUntilTs > now && paraIdx !== p.rereadParaIdx) {
       const beat = {
         kind: 'reread',
@@ -1910,7 +1937,45 @@
       return beat;
     }
 
-    // 2. Moved cursor to a new paragraph or jumped outside current clause window -> reveal fresh first clause immediately
+    // 2. If a revision/clause pause is currently counting down and user moved to a DIFFERENT edit
+    //    (or finished a clause), show the filling countdown ring instead of immediately revealing!
+    if (p.pauseUntilTs > now) {
+      const isSameUnfinishedEdit = editKey && editKey === p.lastActiveEditKey && ghostPlan.mode === 'inline' && p.pauseKind === 'revision';
+      if (!isSameUnfinishedEdit) {
+        const beat = {
+          kind: p.pauseKind || 'revision',
+          label: p.pauseLabel || 'Next',
+          untilTs: p.pauseUntilTs,
+          durationMs: p.pauseDurationMs,
+          caretPos: ghostPlan.caretPos
+        };
+        p.activeBeat = beat;
+        ensurePaceAnimationLoop();
+        return beat;
+      }
+    }
+
+    p.lastActiveEditKey = editKey;
+
+    if (ghostPlan.mode !== 'inline') {
+      p.activeBeat = null;
+      return null;
+    }
+
+    const tokens = ghostPlan.ghostTokens;
+    if (!tokens || !tokens.length) {
+      p.activeBeat = null;
+      return null;
+    }
+
+    const firstTok = tokens[0];
+    const firstIdx = typeof firstTok === 'object' && typeof firstTok.idx === 'number' ? firstTok.idx : -1;
+    if (firstIdx < 0) {
+      p.activeBeat = null;
+      return null;
+    }
+
+    // 3. Moved cursor to a new paragraph or jumped outside current clause window -> reveal fresh clause
     const movedElsewhere =
       p.horizonParaIdx !== paraIdx ||
       p.horizonEndTokenIdx < 0 ||
@@ -1918,7 +1983,6 @@
       firstIdx > p.horizonEndTokenIdx + 4;
 
     if (movedElsewhere) {
-      clearClausePause();
       const { endPos, boundaryKind } = pickClauseHorizon(tokens);
       const endTok = tokens[Math.max(0, endPos)];
       p.horizonParaIdx = paraIdx;
@@ -1932,50 +1996,21 @@
         Boolean(ghostPlan.needsLeadingSpace)
       );
       ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
+      p.activeBeat = null;
       return null;
     }
 
-    // 3. Currently inside a thinking pause beat between clauses
-    if (p.pauseUntilTs > now) {
-      // If the user kept typing ahead on their own (>= 2 words past pause anchor), unlock seamlessly
-      if (p.pauseFromTokenIdx >= 0 && firstIdx >= p.pauseFromTokenIdx + 2) {
-        clearClausePause();
-        const { endPos, boundaryKind } = pickClauseHorizon(tokens);
-        p.horizonStartTokenIdx = firstIdx;
-        p.horizonEndTokenIdx = tokens[Math.max(0, endPos)].idx;
-        p.horizonBoundaryKind = boundaryKind;
-        ghostPlan.expansionReq.expandedText = buildSlicedGhostText(
-          tokens,
-          endPos,
-          ghostPlan.prefixTrim || 0,
-          Boolean(ghostPlan.needsLeadingSpace)
-        );
-        ghostPlan.expansionReq.hasMoreAfterHorizon = endPos < tokens.length - 1;
-        return null;
-      }
-      const beat = {
-        kind: p.pauseKind || 'clause',
-        label: p.pauseLabel || 'Think',
-        untilTs: p.pauseUntilTs,
-        durationMs: p.pauseDurationMs,
-        caretPos: ghostPlan.caretPos
-      };
-      p.activeBeat = beat;
-      ensurePaceAnimationLoop();
-      return beat;
-    }
-
-    // 4. User just finished typing the last word of the revealed clause and more tokens follow in this paragraph
+    // 4. User just finished typing the last word of the revealed clause and more tokens follow
     if (firstIdx > p.horizonEndTokenIdx) {
       const typedEnough = (p.horizonEndTokenIdx - p.horizonStartTokenIdx) >= 1 || p.horizonBoundaryKind === 'sentence';
-      const typedRecently = p.lastTypingTs > 0 && (now - p.lastTypingTs) < 10000;
+      const typedRecently = p.lastTypingTs > 0 && (now - p.lastTypingTs) < 12000;
       const wasJustPausedHere = p.pauseFromTokenIdx === firstIdx;
 
       if (typedEnough && typedRecently && !wasJustPausedHere) {
         startClausePause(p.horizonBoundaryKind, firstIdx);
         const beat = {
           kind: p.pauseKind || 'clause',
-          label: p.pauseLabel || 'Think',
+          label: p.pauseLabel || 'Next',
           untilTs: p.pauseUntilTs,
           durationMs: p.pauseDurationMs,
           caretPos: ghostPlan.caretPos
@@ -1984,7 +2019,6 @@
         return beat;
       }
 
-      // Pause completed (or user navigated here cleanly): advance horizon to the next clause!
       p.pauseFromTokenIdx = -1;
       const { endPos, boundaryKind } = pickClauseHorizon(tokens);
       p.horizonStartTokenIdx = firstIdx;
@@ -2020,14 +2054,14 @@
 
   function createInlinePaceRingEl(paceBeat, localLeft, localTop) {
     const remMs = Math.max(0, paceBeat.untilTs - Date.now());
-    const frac = paceBeat.durationMs > 0 ? Math.min(1, remMs / paceBeat.durationMs) : 0;
+    const elapsedFrac = paceBeat.durationMs > 0 ? Math.max(0, Math.min(1, 1 - remMs / paceBeat.durationMs)) : 1;
     const secText = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
 
     const el = document.createElement('div');
     el.className = `dm-pace-ring${paceBeat.kind === 'reread' ? ' is-reread' : ''}`;
     el.style.left = `${localLeft}px`;
     el.style.top = `${localTop}px`;
-    el.title = 'Thinking beat — click or press Alt+Space to reveal next phrase early';
+    el.title = 'Revision pace — circle fills until next reveal (click or press Alt+Space to unlock early)';
 
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 16 16');
@@ -2043,12 +2077,12 @@
     arc.setAttribute('cy', '8');
     arc.setAttribute('r', '5.5');
     arc.setAttribute('stroke-dasharray', PACE_RING_CIRCUMFERENCE.toFixed(3));
-    arc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - frac)).toFixed(2));
+    arc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - elapsedFrac)).toFixed(2));
     svg.appendChild(track);
     svg.appendChild(arc);
 
     const lbl = document.createElement('span');
-    lbl.textContent = paceBeat.label || 'Think';
+    lbl.textContent = paceBeat.label || 'Next';
     const dot = document.createElement('span');
     dot.textContent = '·';
     dot.style.opacity = '0.45';
@@ -2140,10 +2174,11 @@
         ? exp.trailingCaretBaseY
         : insertLine.line.baseY);
     const eraseStartX = isMissingGap ? 0 : Math.max(0, exp.insertStartX);
-    const replaceExtraGap = exp.kind === 'replace' ? 4 : 0;
+    const replaceExtraGap = exp.kind === 'replace' ? 3 : 0;
+    const isAdditivePrefix = Boolean(exp.isAdditivePrefix);
     let curX = exp.insertStartX + ((exp.noLeadingSpace && !hasExplicitLeadingSpace) ? 0 : spaceW + replaceExtraGap);
-    if (typeof exp.caretLocalX === 'number' && Math.abs(exp.caretLocalX - exp.insertStartX) <= 6) {
-      curX = Math.max(curX, exp.caretLocalX + 6);
+    if (exp.source === 'cursor-replace' && typeof exp.caretLocalX === 'number' && Math.abs(exp.caretLocalX - exp.insertStartX) <= 6) {
+      curX = Math.max(curX, exp.caretLocalX + 5);
     }
 
     const MAX_EXPAND_LINES = exp.source === 'hover' ? 8 : 6;
@@ -2224,6 +2259,12 @@
       }
     }
 
+    const firstTailSameLine = tailItems.length > 0 && tailItems[0].fl === insertLine ? tailItems[0] : null;
+    const prevSameLineWord =
+      !isMissingGap && exp.anchorWordIdx >= 0 && stream.words[exp.anchorWordIdx] && stream.words[exp.anchorWordIdx].fl === insertLine
+        ? stream.words[exp.anchorWordIdx]
+        : null;
+
     if (tailItems.length > 0) {
       const firstTailTxt = tailItems[0].text || '';
       if (!/^[,.;:!?)\]]/.test(firstTailTxt)) {
@@ -2233,6 +2274,7 @@
 
     const reflowedTail = [];
     const reflowedWordMap = new Map();
+    let hasLineWrap = false;
     for (let ti = 0; ti < tailItems.length; ti++) {
       const tw = tailItems[ti];
       const twW = Math.max(1, tw.srcW);
@@ -2240,6 +2282,7 @@
         curBaseY += linePitch;
         curX = bodyLeftX;
       }
+      if (Math.abs(curBaseY - tw.srcBaseY) >= 1) hasLineWrap = true;
       const placed = {
         ...tw,
         dstX: curX,
@@ -2253,7 +2296,6 @@
     }
 
     // Coalesce adjacent reflowed tail words that stay contiguous on the same source & destination line
-    // into single horizontal blit strips (preserves native kerning + continuous yellow comment highlights!).
     const blitRuns = [];
     for (const item of reflowedTail) {
       const prev = blitRuns[blitRuns.length - 1];
@@ -2319,6 +2361,10 @@
       source: exp.source,
       kind: exp.kind,
       isMissingGap,
+      isAdditivePrefix,
+      hasLineWrap,
+      firstTailSrcX: firstTailSameLine ? firstTailSameLine.srcX : null,
+      prevWordRightX: prevSameLineWord ? (prevSameLineWord.x + prevSameLineWord.w) : null,
       pageUid: page.uid,
       paraIdx: exp.paraIdx ?? -1,
       canvasEl,
@@ -2367,8 +2413,10 @@
 
   /**
    * Paint the seamless Retina in-canvas reflow expansion onto `canvasOut` at animation `progress` [0..1].
+   * Uses `multiply` blitting onto opaque `#ffffff` paper so glyphs NEVER clip or slice adjacent letters!
    */
   function paintCanvasExpansion(canvasOut, layout, progress, toX, toY) {
+    const paintT0 = performance.now();
     if (!canvasOut || !layout || !layout.canvasEl || !layout.canvasEl.isConnected) return;
     const kixCanvas = layout.canvasEl;
     if (!kixCanvas.width || !kixCanvas.height) return;
@@ -2385,7 +2433,7 @@
     const totalH = pageH + extraH;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
 
-    // Crop compositor canvas strictly to the dirty vertical band (10x-20x fewer GPU pixels!)
+    // Crop compositor canvas strictly to the dirty vertical band
     const bandTop = Math.max(0, Math.floor(layout.editLineTop - 4));
     const bandBottom = curDeltaY > 0.5
       ? totalH
@@ -2412,28 +2460,25 @@
     const srcScaleX = kixCanvas.width / pageW;
     const srcScaleY = kixCanvas.height / pageH;
 
-    // 1. Paint clean opaque paper ONLY over the modified portion of the edit line / gap & paragraph below
-    //    (Always start AFTER the live blinking caret so the cursor is NEVER hidden!)
+    // 1. Compute exact editClearX so `firstTailSameLine` (e.g. "A" of "Alternatively,") is 100% erased
+    //    and NEVER sliced in half, while NEVER erasing any letter of the preceding word!
     let editClearX = layout.kind === 'replace'
-      ? Math.min(pageW, layout.eraseStartX + 3.5)
-      : Math.max(0, layout.eraseStartX + 1.5);
-    if (typeof layout.caretLocalX === 'number' && Math.abs(layout.caretLocalX - layout.eraseStartX) <= 6) {
-      editClearX = Math.max(editClearX, layout.caretLocalX + 3.5);
+      ? Math.min(pageW, layout.eraseStartX + 2.5)
+      : Math.max(0, layout.eraseStartX + 0.5);
+    if (typeof layout.firstTailSrcX === 'number') {
+      editClearX = Math.min(editClearX, layout.firstTailSrcX - 1.5);
     }
+    if (typeof layout.prevWordRightX === 'number') {
+      editClearX = Math.max(editClearX, layout.prevWordRightX + 0.5);
+    }
+    editClearX = Math.max(0, Math.min(pageW, editClearX));
 
     ctx.fillStyle = '#ffffff';
     if (layout.isMissingGap) {
       const clearTop = layout.editLineTop;
       const clearBot = Math.max(layout.paraOrigBottom + curDeltaY, layout.expandedContentBottom);
-      const marginL = Math.max(0, layout.bodyLeftX - 24);
-      const marginR = Math.min(pageW, layout.maxRightX + 24);
       if (clearBot > clearTop) {
-        ctx.fillRect(
-          curDeltaY > 0.5 ? 0 : marginL,
-          clearTop,
-          curDeltaY > 0.5 ? pageW : Math.max(0, marginR - marginL),
-          clearBot - clearTop
-        );
+        ctx.fillRect(0, clearTop, pageW, clearBot - clearTop);
       }
     } else {
       if (!layout.isTrailingEmptyLine) {
@@ -2442,14 +2487,8 @@
       const belowEditTop = layout.isTrailingEmptyLine ? layout.paraOrigBottom : layout.editLineBottom;
       const expandedParaBot = layout.paraOrigBottom + curDeltaY;
       if (expandedParaBot > belowEditTop) {
-        const marginL = Math.max(0, layout.bodyLeftX - 24);
-        const marginR = Math.min(pageW, layout.maxRightX + 24);
-        ctx.fillRect(
-          curDeltaY > 0.5 ? 0 : marginL,
-          belowEditTop,
-          curDeltaY > 0.5 ? pageW : Math.max(0, marginR - marginL),
-          expandedParaBot - belowEditTop
-        );
+        // Erase full page width for lower lines of this paragraph so left-margin wrapped words never leave ghosts
+        ctx.fillRect(0, belowEditTop, pageW, expandedParaBot - belowEditTop);
       }
     }
 
@@ -2484,15 +2523,20 @@
       }
     }
 
-    // 3. Blit every reflowed tail word run directly from `kixCanvas` (100% native italics/bold/highlights!)
+    // 3. Blit reflowed tail words using `multiply` onto `#ffffff` paper:
+    //    white background pixels become 100% transparent -> ZERO glyph clipping!
+    //    When lines wrap (`hasLineWrap`), render cleanly at destination positions with smooth fade-in
+    //    so wrapped words NEVER collide mid-animation with same-line words!
     const padX = 1;
     const padTop = layout.ascent + 3;
     const padBot = layout.descent + 3;
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
     for (const run of layout.blitRuns) {
-      const sameLine = Math.abs(run.dstBaseY - run.srcBaseY) < 1;
+      const sameLine = !layout.hasLineWrap && Math.abs(run.dstBaseY - run.srcBaseY) < 1;
       const dx = sameLine ? run.srcX + (run.dstX - run.srcX) * ease : run.dstX;
-      const dBaseY = sameLine ? run.srcBaseY : run.srcBaseY + (run.dstBaseY - run.srcBaseY) * ease;
-      const alpha = sameLine ? 1 : Math.min(1, ease * 1.35);
+      const dBaseY = sameLine ? run.srcBaseY : run.dstBaseY;
+      const alpha = sameLine ? 1 : Math.min(1, 0.25 + ease * 0.75);
 
       const sx = Math.max(0, run.srcX - padX);
       const sy = Math.max(0, run.srcBaseY - padTop);
@@ -2500,7 +2544,6 @@
       const sh = Math.min(pageH - sy, padTop + padBot);
       if (sw <= 0.5 || sh <= 0.5) continue;
       try {
-        ctx.save();
         ctx.globalAlpha = alpha;
         ctx.drawImage(
           kixCanvas,
@@ -2513,14 +2556,13 @@
           sw,
           sh
         );
-        ctx.restore();
       } catch (_) {}
     }
+    ctx.restore();
 
-    // 4. Draw the expanded blueprint text natively in the document's exact font & baseline
-    //    Traffic-light palette: ORANGE for replace, GREEN for add/insert/suffix/missing-gap, monochrome ink for live typing ghost!
-    const isTypingGhost = layout.source === 'cursor';
-    const isReplaceExpand = !isTypingGhost && layout.kind === 'replace';
+    // 4. Draw expanded blueprint text natively in document font & baseline
+    const isTypingGhost = layout.source === 'cursor' && !layout.isAdditivePrefix;
+    const isReplaceExpand = !isTypingGhost && !layout.isAdditivePrefix && layout.kind === 'replace';
     ctx.save();
     ctx.globalAlpha = Math.min(1, ease * 1.15);
     ctx.font = layout.baseFont;
@@ -2528,27 +2570,23 @@
     ctx.textAlign = 'left';
 
     layout.expandedSegs.forEach((seg, si) => {
-      const px = seg.x - 2;
+      const px = seg.x - 2.5;
       const py = seg.baseY - layout.ascent - 1;
-      const pw = seg.w + 4;
+      const pw = seg.w + 5;
       const ph = layout.ascent + layout.descent + 2;
 
-      drawRoundedRectPath(ctx, px, py, pw, ph, 2.5);
+      drawRoundedRectPath(ctx, px, py, pw, ph, 3);
       ctx.fillStyle = isTypingGhost
-        ? 'rgba(15, 23, 42, 0.035)'
+        ? 'rgba(15, 23, 42, 0.04)'
         : isReplaceExpand
-          ? 'rgba(234, 88, 12, 0.095)'
-          : 'rgba(22, 163, 74, 0.095)';
+          ? 'rgba(234, 88, 12, 0.10)'
+          : 'rgba(22, 163, 74, 0.10)';
       ctx.fill();
 
       if (!isTypingGhost) {
-        ctx.fillStyle = isReplaceExpand ? 'rgba(234, 88, 12, 0.42)' : 'rgba(22, 163, 74, 0.42)';
-        ctx.fillRect(px + 1, seg.baseY + Math.max(2, layout.descent * 0.45), Math.max(0, pw - 2), 1.25);
-        if (si === 0) {
-          ctx.fillStyle = isReplaceExpand ? 'rgba(234, 88, 12, 0.72)' : 'rgba(22, 163, 74, 0.72)';
-          ctx.fillRect(px, py + 1, 1.5, Math.max(0, ph - 2));
-        }
-        ctx.fillStyle = isReplaceExpand ? 'rgba(194, 65, 12, 0.94)' : 'rgba(21, 128, 61, 0.94)';
+        ctx.fillStyle = isReplaceExpand ? 'rgba(234, 88, 12, 0.45)' : 'rgba(22, 163, 74, 0.48)';
+        ctx.fillRect(px + 2, seg.baseY + Math.max(2, layout.descent * 0.45), Math.max(0, pw - 4), 1.35);
+        ctx.fillStyle = isReplaceExpand ? 'rgba(194, 65, 12, 0.95)' : 'rgba(21, 128, 61, 0.96)';
         ctx.fillText(seg.text, seg.x, seg.baseY);
       } else if (si === 0 && layout.highlightFirstWord) {
         const m = /^(\s*\S+)([\s\S]*)$/.exec(seg.text);
@@ -2556,10 +2594,10 @@
           const w1 = m[1];
           const rest = m[2];
           const w1Width = measureTextCached(layout.baseFont, w1);
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.64)';
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.66)';
           ctx.fillText(w1, seg.x, seg.baseY);
           ctx.save();
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.40)';
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
           ctx.lineWidth = 1;
           ctx.setLineDash([2, 2]);
           ctx.beginPath();
@@ -2569,15 +2607,15 @@
           ctx.stroke();
           ctx.restore();
           if (rest) {
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
             ctx.fillText(rest, seg.x + w1Width, seg.baseY);
           }
         } else {
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.40)';
           ctx.fillText(seg.text, seg.x, seg.baseY);
         }
       } else {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
         ctx.fillText(seg.text, seg.x, seg.baseY);
       }
     });
@@ -2591,19 +2629,26 @@
     }
     ctx.restore();
 
-    // 5. Fail-safe transparent caret punch-through corridor so Google Docs' live blinking caret is NEVER hidden!
+    // 5. Crisp 2px transparent caret corridor strictly bounded BEFORE `firstTailSrcX`
+    //    so Google Docs' live blinking caret is ALWAYS visible while NEVER leaking the next word's left edge!
     if (
       typeof layout.caretLocalX === 'number' &&
-      typeof layout.caretLocalTop === 'number' &&
-      layout.caretLocalX <= editClearX + 2
+      typeof layout.caretLocalTop === 'number'
     ) {
-      ctx.clearRect(
-        layout.caretLocalX - 1.5,
-        layout.caretLocalTop - 1,
-        4.5,
-        (layout.caretLocalH || 19) + 2
-      );
+      const slitL = layout.caretLocalX - 0.5;
+      const maxSlitR = typeof layout.firstTailSrcX === 'number'
+        ? Math.min(layout.caretLocalX + 2.0, layout.firstTailSrcX - 0.5)
+        : layout.caretLocalX + 2.0;
+      const slitW = maxSlitR - slitL;
+      if (slitW >= 1.0) {
+        ctx.clearRect(slitL, layout.caretLocalTop - 1, slitW, (layout.caretLocalH || 19) + 2);
+      } else {
+        // Caret sits right on firstTailSrcX: draw a crisp native-style black caret directly over paper
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(layout.caretLocalX, layout.caretLocalTop, 1.5, layout.caretLocalH || 18);
+      }
     }
+    recordPerfSample('paintSamples', performance.now() - paintT0);
   }
 
   function applyOverlayBindings(bindings, progress) {
@@ -2655,7 +2700,7 @@
       const raw = Math.min(1, (now - state.animStartTs) / state.animDurationMs);
       state.animProgress = state.animStartVal + (state.animTarget - state.animStartVal) * raw;
       paintCanvasExpansion(state.animCanvasEl, state.activeLayout, state.animProgress, toX, toY);
-      applyOverlayBindings(state.animBindings, state.animProgress);
+      repaintActivePageMarks(state.animProgress, toX, toY);
       if (raw < 1) {
         state.animRaf = requestAnimationFrame(tick);
       } else {
@@ -2668,10 +2713,13 @@
   }
 
   function collapseHoverExpansionSmoothly() {
+    if (state.activeHoverKey) {
+      logEvent('hover_leave', state.activeHoverKey);
+    }
     state.activeHoverKey = null;
     state.activeHoverKind = null;
     if (state.activeLayout && state.activeLayout.source === 'hover' && state.animCanvasEl && state.animProgress > 0.01) {
-      startExpansionAnim(0, 105, () => {
+      startExpansionAnim(0, 95, () => {
         state.animKey = null;
         state.activeLayout = null;
         state.animProgress = 0;
@@ -2692,15 +2740,23 @@
     const mx = state.lastMouse.x - hostRect.left;
     const my = state.lastMouse.y - hostRect.top;
 
+    // Nearest-center forgiving hit detection so overlapping/adjacent pips never flicker!
     let hit = null;
+    let bestScore = Infinity;
     for (const ht of state.hoverTargets) {
-      const pad = ht.key === state.activeHoverKey ? 6 : 2;
+      const pad = ht.key === state.activeHoverKey ? 10 : 4;
       const left = ht.anchored ? ht.left : ht.left - hostRect.left;
       const top = ht.anchored ? ht.top : ht.top - hostRect.top;
       const right = ht.anchored ? ht.right : ht.right - hostRect.left;
       const bottom = ht.anchored ? ht.bottom : ht.bottom - hostRect.top;
       if (mx >= left - pad && mx <= right + pad && my >= top - pad && my <= bottom + pad) {
-        if (!hit || (hit.kind === 'delete' && ht.kind !== 'delete')) {
+        const cx = (left + right) * 0.5;
+        const cy = (top + bottom) * 0.5;
+        const dist = Math.hypot(mx - cx, my - cy);
+        // Slightly prefer interactive expandable edits over pure deletes when overlapping
+        const score = dist + (ht.kind === 'delete' ? 18 : 0) - (ht.key === state.activeHoverKey ? 12 : 0);
+        if (score < bestScore) {
+          bestScore = score;
           hit = ht;
         }
       }
@@ -2714,22 +2770,22 @@
       if (hit.key !== state.activeHoverKey) {
         state.activeHoverKey = hit.key;
         state.activeHoverKind = hit.kind;
-        state.cursorCollapseByPointer = false;
+        logEvent('hover_enter', `${hit.key} kind=${hit.kind} mouse=(${Math.round(state.lastMouse.x)},${Math.round(state.lastMouse.y)})`);
         renderLiveEdit();
       }
       return;
     }
 
-    // Keep hover open comfortably if mouse glides onto the currently expanded blue preview text itself
+    // Keep hover open comfortably if mouse glides onto the expanded preview text or bridge between anchor & text
     if (state.activeHoverKey && state.activeLayout && state.activeLayout.source === 'hover' && state.activeLayout.expandedSegs?.length) {
       const lay = state.activeLayout;
       const px = state.lastMouse.x - lay.pageRect.left;
       const py = state.lastMouse.y - lay.pageRect.top;
       const onExpandedText = lay.expandedSegs.some(seg =>
-        px >= seg.x - 6 &&
-        px <= seg.x + seg.w + 6 &&
-        py >= seg.baseY - lay.ascent - 5 &&
-        py <= seg.baseY + lay.descent + 5
+        px >= seg.x - 14 &&
+        px <= seg.x + seg.w + 10 &&
+        py >= seg.baseY - lay.ascent - 8 &&
+        py <= seg.baseY + lay.descent + 8
       );
       if (onExpandedText) {
         if (state.hoverLeaveTimer) {
@@ -2745,33 +2801,7 @@
         state.hoverLeaveTimer = setTimeout(() => {
           state.hoverLeaveTimer = null;
           collapseHoverExpansionSmoothly();
-        }, 90);
-      }
-      return;
-    }
-
-    // Pointer-safety for active cursor reflow: if user stops typing (>260ms) and moves mouse
-    // into the displaced region to click there, collapse smoothly so clicks land on 100% real pixels!
-    if (
-      state.activeLayout &&
-      (state.activeLayout.source === 'cursor' || state.activeLayout.source === 'cursor-replace') &&
-      !state.cursorCollapseByPointer &&
-      Date.now() - state.lastKeystrokeTs > 260
-    ) {
-      const lay = state.activeLayout;
-      const px = state.lastMouse.x - lay.pageRect.left;
-      const py = state.lastMouse.y - lay.pageRect.top;
-      const inPageX = px >= 0 && px <= lay.pageRect.width;
-      const inDisplacedSameLine = py >= lay.editLineTop && py <= lay.editLineBottom && px > lay.eraseStartX + 18;
-      const inDisplacedBelow = py > lay.editLineBottom && py <= lay.pageRect.height + lay.deltaY;
-      if (inPageX && (inDisplacedSameLine || inDisplacedBelow)) {
-        state.cursorCollapseByPointer = true;
-        startExpansionAnim(0, 95, () => {
-          state.animKey = null;
-          state.activeLayout = null;
-          state.animProgress = 0;
-          renderLiveEdit();
-        });
+        }, 140);
       }
     }
   }
@@ -2825,19 +2855,174 @@
     };
   }
 
+  // Persistent per-page Retina marks canvas pool (ZERO 250-node DOM rebuilds!)
+  const marksCanvasPool = new Map();
+  let lastPageDrawItems = new Map(); // pageUid -> { pageRect, items }
+
+  function getOrCreateMarksCanvas(uid) {
+    let c = marksCanvasPool.get(uid);
+    if (!c) {
+      c = document.createElement('canvas');
+      c.className = 'dm-marks-canvas';
+      c.dataset.docmaticaInternal = '1';
+      marksCanvasPool.set(uid, c);
+    }
+    return c;
+  }
+
+  function paintMarksOnPageCanvas(uid, pageRect, items, progress, activeLayout, toX, toY) {
+    const c = getOrCreateMarksCanvas(uid);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const ease = easeOutCubic(progress);
+    const extraH = activeLayout && activeLayout.pageUid === uid && activeLayout.deltaY > 0.5
+      ? Math.min(260, Math.ceil(activeLayout.deltaY * ease) + 16)
+      : 0;
+    const w = Math.max(1, Math.round(pageRect.width));
+    const h = Math.max(1, Math.round(pageRect.height + extraH));
+    const tw = Math.round(w * dpr);
+    const th = Math.round(h * dpr);
+    if (c.width !== tw || c.height !== th) {
+      c.width = tw;
+      c.height = th;
+    }
+    c.style.left = `${toX(pageRect.left)}px`;
+    c.style.top = `${toY(pageRect.top)}px`;
+    c.style.width = `${w}px`;
+    c.style.height = `${h}px`;
+
+    const ctx = c.getContext('2d');
+    if (!ctx) return c;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      let ox = 0;
+      let oy = 0;
+      let alpha = 1;
+      if (it.shiftMode === 'shift') {
+        ox = (it.dx || 0) * ease;
+        oy = (it.dy || 0) * ease;
+      } else if (it.shiftMode === 'fade-out') {
+        alpha = Math.max(0, 1 - ease * 1.45);
+        if (alpha <= 0.01) continue;
+      } else if (it.shiftMode === 'fade-in') {
+        alpha = Math.min(1, ease * 1.35);
+        if (alpha <= 0.01) continue;
+      }
+
+      ctx.save();
+      if (alpha < 0.999) ctx.globalAlpha = alpha;
+      const x = it.x + ox;
+      const y = it.y + oy;
+
+      if (it.kind === 'del' || it.kind === 'rep') {
+        const isRep = it.kind === 'rep';
+        drawRoundedRectPath(ctx, x, y, it.w, it.h, 2.5);
+        ctx.fillStyle = isRep
+          ? (it.hovered ? 'rgba(234, 88, 12, 0.22)' : 'rgba(234, 88, 12, 0.13)')
+          : (it.hovered ? 'rgba(220, 38, 38, 0.23)' : 'rgba(220, 38, 38, 0.13)');
+        ctx.fill();
+
+        // Crisp center strikethrough
+        ctx.fillStyle = isRep ? 'rgba(234, 88, 12, 0.85)' : 'rgba(220, 38, 38, 0.85)';
+        ctx.fillRect(x, y + it.h * 0.52, it.w, 1.75);
+
+        if (isRep) {
+          ctx.save();
+          ctx.strokeStyle = it.hovered ? 'rgba(234, 88, 12, 0.92)' : 'rgba(234, 88, 12, 0.58)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(x + 1, y + it.h - 0.5);
+          ctx.lineTo(x + it.w - 1, y + it.h - 0.5);
+          ctx.stroke();
+          ctx.restore();
+
+          // Orange › pip at top-right (hidden when expanded)
+          if (it.showPip && !it.expanded) {
+            const px = x + it.w - 7;
+            const py = y - 9;
+            drawRoundedRectPath(ctx, px, py, 12, 12, 2.5);
+            ctx.fillStyle = it.hovered ? '#c2410c' : '#ea580c';
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('›', px + 6, py + 5.5);
+          }
+        }
+      } else if (it.kind === 'char-del') {
+        // Surgical red delete strictly over the single letter (e.g. "l" in "realtor's")
+        drawRoundedRectPath(ctx, x, y, it.w, it.h, 2);
+        ctx.fillStyle = it.hovered ? 'rgba(220, 38, 38, 0.28)' : 'rgba(220, 38, 38, 0.18)';
+        ctx.fill();
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
+        ctx.fillRect(x, y + it.h * 0.52, it.w, 1.85);
+      } else if (it.kind === 'char-ins') {
+        // Crisp green added letter (e.g. "c" before "realtor's", "-" in "thought-provoking", "," after "imagery")
+        if (!it.expanded) {
+          const bw = Math.max(8, it.w);
+          drawRoundedRectPath(ctx, x, y, bw, it.h, 2.5);
+          ctx.fillStyle = it.hovered ? 'rgba(22, 163, 74, 0.25)' : 'rgba(22, 163, 74, 0.15)';
+          ctx.fill();
+          ctx.fillStyle = 'rgba(22, 163, 74, 0.72)';
+          ctx.fillRect(x + 1, y + it.h - 1.5, bw - 2, 1.5);
+          ctx.fillStyle = it.hovered ? '#166534' : '#15803d';
+          ctx.font = it.font;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText(it.text, x + bw * 0.5, y + it.baseOffset);
+        }
+      } else if (it.kind === 'tick') {
+        if (!it.expanded) {
+          ctx.fillStyle = it.hovered ? '#15803d' : '#16a34a';
+          ctx.fillRect(x, y, 1.75, it.h);
+          const bx = x - 5.25;
+          const by = y - 10;
+          const sz = it.hovered ? 13 : 12;
+          const off = it.hovered ? -0.5 : 0;
+          drawRoundedRectPath(ctx, bx + off, by + off, sz, sz, 2.5);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('+', bx + 6, by + 6);
+        }
+      }
+      ctx.restore();
+    }
+    return c;
+  }
+
+  function repaintActivePageMarks(progress, toX, toY) {
+    if (!state.activeLayout) return;
+    const entry = lastPageDrawItems.get(state.activeLayout.pageUid);
+    if (!entry) return;
+    paintMarksOnPageCanvas(state.activeLayout.pageUid, entry.pageRect, entry.items, progress, state.activeLayout, toX, toY);
+  }
+
+  function computeWordStreamSig(flatLines) {
+    let s = '';
+    for (let i = 0; i < flatLines.length; i++) {
+      s += flatLines[i].line.text + '\n';
+    }
+    return s;
+  }
+
   function renderLiveEdit() {
     try {
       renderLiveEditInner();
     } catch (err) {
       console.error('[DocMatica] renderLiveEdit error:', err);
-      $nextBtn.textContent = 'Error';
-      $nextBtn.title = String(err && err.message ? err.message : err);
     }
   }
 
   function renderLiveEditInner() {
+    const renderT0 = performance.now();
     state.hoverTargets = [];
-    state.visibleEdits = [];
     state.animBindings = [];
     if (state.isHidden || state.viewMode !== 'live' || !state.targetText) {
       clearLiveLayers();
@@ -2859,34 +3044,30 @@
       const hasDomCanvas = document.querySelectorAll('canvas.kix-canvas-tile-content').length > 0;
       if (hasDomCanvas) {
         if (state.hookAlive) {
-          $nextBtn.textContent = 'Sync';
-          if (state.lastDiag) {
-            $nextBtn.title = `Waiting for canvas text (v${state.lastDiag.hookVersion}, canvases=${state.lastDiag.canvases}, fillText=${state.lastDiag.fillTextCalls}, clipped=${state.lastDiag.clippedOut})`;
-          }
           if (!state.didAutoRepaint) {
             state.didAutoRepaint = true;
             requestForceRepaint();
           }
+        } else if (!state.hookInjectTried) {
+          ensureMainHookInjected();
         } else {
-          $nextBtn.textContent = 'Connect';
-          if (!state.hookInjectTried) {
-            ensureMainHookInjected();
-          } else {
-            requestCanvasSnapshot();
-          }
+          requestCanvasSnapshot();
         }
       }
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    const streamSig = `${lastSnapshotSeq}|${state.semanticLenient ? 1 : 0}|${state.targetText.length}|${state.targetText.slice(0, 32)}|${state.targetText.slice(-32)}`;
+    // Content-based DP cache: 0.00ms DP on hover, caret moves, scrolling, and identical repaints!
+    const contentSig = computeWordStreamSig(flatLines);
+    const streamSig = `${state.semanticLenient ? 1 : 0}|${state.targetText.length}|${state.targetText.slice(0, 24)}|${contentSig}`;
     let stream;
+    let dpMs = 0;
     if (cachedStreamObj && cachedStreamSig === streamSig && cachedStreamObj.flatLinesLen === flatLines.length) {
-      // O(1) DP cache hit! Refresh live page rects in case editor scrolled slightly
+      // Refresh live page rects & word coords in O(N) without re-running DP!
       const rectByUid = new Map();
       for (const vp of validPages) rectByUid.set(vp.page.uid, vp);
-      for (const fl of cachedStreamObj.bodyLines) {
+      for (let li = 0; li < cachedStreamObj.bodyLines.length; li++) {
+        const fl = cachedStreamObj.bodyLines[li];
         const vp = rectByUid.get(fl.page.uid);
         if (vp) {
           fl.rect = vp.rect;
@@ -2897,30 +3078,56 @@
       }
       stream = cachedStreamObj;
     } else {
+      const dpT0 = performance.now();
       stream = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText, {
         semanticLenient: state.semanticLenient
       });
+      dpMs = performance.now() - dpT0;
+      recordPerfSample('dpSamples', dpMs);
       stream.flatLinesLen = flatLines.length;
       cachedStreamSig = streamSig;
       cachedStreamObj = stream;
+
+      // Log word-level text edits when Logs is ON
+      if (state.logs.enabled) {
+        const curW = stream.words.map(w => w.text);
+        const prevW = state.logs.lastWordsArr;
+        if (prevW.length > 0) {
+          const diffs = [];
+          const minL = Math.min(prevW.length, curW.length);
+          let firstDiff = 0;
+          while (firstDiff < minL && prevW[firstDiff] === curW[firstDiff]) firstDiff++;
+          let endP = prevW.length - 1;
+          let endC = curW.length - 1;
+          while (endP >= firstDiff && endC >= firstDiff && prevW[endP] === curW[endC]) { endP--; endC--; }
+          if (firstDiff <= endP || firstDiff <= endC) {
+            const delS = prevW.slice(firstDiff, Math.min(endP + 1, firstDiff + 5)).join(' ');
+            const insS = curW.slice(firstDiff, Math.min(endC + 1, firstDiff + 5)).join(' ');
+            if (delS) diffs.push(`-"${delS}"`);
+            if (insS) diffs.push(`+"${insS}"`);
+            logEvent('text_change', `${diffs.join(' ')} | spans=${stream.spans.length} dp=${dpMs.toFixed(1)}ms`);
+          }
+        }
+        state.logs.lastWordsArr = curW;
+        state.logs.lastSpanCount = stream.spans.length;
+      }
     }
+
     const {
       words,
-      bodyLines,
       bodyLeftX,
       targetTokens,
       alignment,
       spans,
       paraStatuses,
-      missingGaps,
-      deleteBlockBadges
+      missingGaps
     } = stream;
     const { wordStates, wordTargetIdx } = alignment;
 
     const firstPageRect = validPages[0]?.rect;
     const pageRight = firstPageRect ? firstPageRect.right - 12 : window.innerWidth - 14;
 
-    // Update live per-paragraph overrides for Preview & progress meter
+    // Update live per-paragraph overrides for Preview & top progress meter
     const liveMatchedTargets = new Set();
     for (let i = 0; i < words.length; i++) {
       if (wordStates[i] === 'matched' && wordTargetIdx[i] >= 0) {
@@ -2956,7 +3163,6 @@
     }
     updateLiveProgressMeter(stream);
 
-    // Estimate document's actual body first-line indent purely geometrically from visible body paragraphs
     const bodyIndents = paraStatuses
       .filter(ps => ps.targetPara.kind === 'body' && ps.firstLine)
       .map(ps => Math.max(0, ps.firstLine.line.x - (bodyLeftX || 96)))
@@ -2966,12 +3172,12 @@
       ? (bodyIndents[Math.floor(bodyIndents.length / 2)] >= 20 ? bodyIndents[Math.floor(bodyIndents.length / 2)] : 0)
       : 0;
 
-    // 1. Track paragraph completions for quiet reread checkpoints & compute active cursor ghost
+    // 1. Track paragraph completions & revision progress for Reflective Pacing
     trackParagraphCompletionsForReread(stream);
+    trackRevisionProgressForPace(stream);
     const ghostPlan = computeCursorGhost(stream, edRect);
     const paceBeat = applyReflectivePacing(ghostPlan);
 
-    // Trigger subtle `✓` pulse when user finishes typing a ghost phrase!
     if (ghostPlan && ghostPlan.paraIdx !== undefined) {
       const curLen = ghostPlan.mode === 'inline' ? ghostPlan.rawLen : 0;
       if (
@@ -2986,7 +3192,6 @@
       state.lastGhost = { paraIdx: ghostPlan.paraIdx, rawLen: curLen };
     }
 
-    // Helper: pick single-paragraph subset of insertTokens for clean expansion (never spill next para)
     function scopeInsertWordsForPreview(sp) {
       if (!sp.insertTokens || !sp.insertTokens.length) return sp.insertWords || [];
       const firstPara = typeof sp.insertTokens[0] === 'object' ? sp.insertTokens[0].paraIdx : -1;
@@ -2999,16 +3204,15 @@
       return out.length ? out : sp.insertWords;
     }
 
-    // 2. Resolve the active in-canvas reflow expansion (hover takes priority, then live cursor typing / cursor-replace!)
+    // 2. Resolve active in-canvas reflow expansion (hover takes priority, then cursor!)
     let expansionReq = null;
     if (!state.isMouseDown && !hasActiveTextSelection()) {
       if (state.activeHoverKey) {
-        // Check regular spans first
         for (const sp of spans) {
           const key = makeSpanKey(sp);
           if (key !== state.activeHoverKey) continue;
           const editParaIdx = sp.insertTokens?.[0]?.paraIdx ?? -1;
-          if (sp.type === 'replace' && sp.insertWords.length > 0) {
+          if ((sp.type === 'replace' || sp.type === 'chardiff') && sp.insertWords.length > 0) {
             const endW = words[sp.wordEnd];
             const previewWords = scopeInsertWordsForPreview(sp);
             if (endW && previewWords.length) {
@@ -3038,6 +3242,7 @@
                 key,
                 source: 'hover',
                 kind: 'suffix',
+                isAdditivePrefix: true,
                 paraIdx: editParaIdx,
                 page: w.fl.page,
                 canvasEl: w.fl.canvasEl,
@@ -3121,7 +3326,6 @@
           break;
         }
 
-        // Check missing-paragraph gap hover targets!
         if (!expansionReq) {
           for (const gap of missingGaps) {
             const gKey = makeGapKey(gap);
@@ -3152,7 +3356,7 @@
         }
       }
 
-      if (!expansionReq && !paceBeat && !state.cursorCollapseByPointer && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
+      if (!expansionReq && !paceBeat && ghostPlan && (ghostPlan.mode === 'inline' || ghostPlan.mode === 'touching-replace')) {
         expansionReq = ghostPlan.expansionReq;
       }
     }
@@ -3160,7 +3364,20 @@
     const activeLayout = expansionReq ? computeExpansionLayout(stream, expansionReq) : null;
     state.activeLayout = activeLayout;
 
-    // If a thinking/reread beat is holding back the next clause at the cursor, show the subtle inline ring!
+    // Log caret & active diff op when Logs is ON
+    if (state.logs.enabled && ghostPlan && ghostPlan.debugInfo) {
+      const di = ghostPlan.debugInfo;
+      const expSummary = activeLayout ? `${activeLayout.source}:${activeLayout.kind}("${(expansionReq.expandedText || '').slice(0, 32)}")` : (paceBeat ? `pace:${paceBeat.kind}` : 'none');
+      const sig = `${di.lineIdx}|${di.slot}|${di.touched}|${expSummary}`;
+      if (sig !== state.logs.lastCaretSig) {
+        state.logs.lastCaretSig = sig;
+        logEvent('caret', `line=${di.lineIdx} slot=${di.slot} ctx="${di.leftW}|${di.rightW}" near=${di.nearSpan} expand=${expSummary}`);
+      }
+    }
+
+    const liveChildren = [];
+
+    // Inline filling countdown ring beside caret when Pace is holding the next reveal
     if (paceBeat && !activeLayout && paceBeat.caretPos) {
       const ringW = 78;
       const rawLeft = paceBeat.caretPos.left + 10;
@@ -3168,7 +3385,7 @@
       const caretH = paceBeat.caretPos.height || 18;
       const rawTop = paceBeat.caretPos.top + Math.round((caretH - 22) / 2);
       const ringEl = createInlinePaceRingEl(paceBeat, toX(clampedLeft), toY(rawTop));
-      frag.appendChild(ringEl);
+      liveChildren.push(ringEl);
     } else {
       state.pace.activeRingProgress = null;
       state.pace.activeRingSec = null;
@@ -3177,9 +3394,8 @@
     let expandCanvas = null;
     let shouldAnimateOpen = false;
     if (activeLayout) {
-      // Reuse single persistent dirty-band GPU canvas (zero 14MB GPU allocation per keystroke!)
       expandCanvas = persistentExpandCanvas;
-      frag.appendChild(expandCanvas);
+      liveChildren.push(expandCanvas);
       state.animCanvasEl = expandCanvas;
 
       const isInstantCursor = activeLayout.source === 'cursor' || activeLayout.source === 'cursor-replace';
@@ -3205,7 +3421,6 @@
       state.animTarget = 0;
     }
 
-    // Helper: compute vertical shift for elements belonging to paragraphs BELOW the expanded paragraph/gap on the same page
     function getLowerParaShiftY(fl) {
       if (!activeLayout || activeLayout.deltaY <= 0.5 || !fl) return 0;
       if (fl.page.uid !== activeLayout.pageUid) return 0;
@@ -3224,85 +3439,116 @@
       return localBaseY > activeLayout.origParaLastBaseY + 2 ? activeLayout.deltaY : 0;
     }
 
-    const placedTags = [];
-    function canPlaceTag(left, top, width) {
-      return !placedTags.some(b =>
-        Math.abs(b.top - top) < 14 && left < b.left + b.width + 6 && left + width + 6 > b.left
-      );
+    // Collect draw items per visible page (rendered onto ONE Retina canvas per page — ZERO 250-node DOM churn!)
+    const pageItemsMap = new Map();
+    for (const vp of validPages) {
+      pageItemsMap.set(vp.page.uid, { pageRect: vp.rect, items: [] });
     }
-
-    let visibleEditCount = 0;
-
-    // 3a. Left-margin per-paragraph progress badges (ONLY for paragraphs with remaining edits — no `✓` keeps!)
-    const placedBadgeTops = [];
-    const canPlaceBadge = (top) => !placedBadgeTops.some(t => Math.abs(t - top) < 16);
-
-    for (const ps of paraStatuses) {
-      if (ps.isDone) continue;
-      const fl = ps.firstLine;
-      if (!fl) continue;
-      if (!isAnchored && (fl.screenBottom <= edRect.top || fl.screenTop >= edRect.bottom)) continue;
-      const localTop = toY(fl.screenTop);
-      if (!canPlaceBadge(localTop)) continue;
-      placedBadgeTops.push(localTop);
-
-      const badge = document.createElement('div');
-      badge.className = 'dm-p-badge wip';
-      badge.textContent = `${ps.pct}%`;
-      badge.title = `${ps.targetPara.label} (${ps.pct}% matched) — click to copy updated paragraph`;
-      const badgeMarginLeft = fl.rect ? Math.max(8, fl.rect.left + 12) : 14;
-      badge.style.left = `${toX(badgeMarginLeft)}px`;
-      badge.style.top = `${localTop}px`;
-      badge.addEventListener('click', () => {
-        navigator.clipboard?.writeText(ps.targetPara.text);
-        showToast(`Copied updated ${ps.targetPara.label} ✓`);
-      });
-      const badgeShiftY = getLowerParaShiftY(fl);
-      if (badgeShiftY > 0.5) {
-        state.animBindings.push({ el: badge, dx: 0, dy: badgeShiftY, mode: 'shift' });
+    function pushPageItem(uid, pageRect, item) {
+      let bucket = pageItemsMap.get(uid);
+      if (!bucket) {
+        bucket = { pageRect, items: [] };
+        pageItemsMap.set(uid, bucket);
       }
-      frag.appendChild(badge);
+      bucket.items.push(item);
     }
 
-    for (const db of deleteBlockBadges) {
-      const fl = db.line;
-      if (!fl) continue;
-      if (!isAnchored && (fl.screenBottom <= edRect.top || fl.screenTop >= edRect.bottom)) continue;
-      const localTop = toY(fl.screenTop);
-      if (!canPlaceBadge(localTop)) continue;
-      placedBadgeTops.push(localTop);
-
-      const badge = document.createElement('div');
-      badge.className = 'dm-p-badge del';
-      badge.textContent = '− Del';
-      badge.title = 'Remove this block';
-      const badgeMarginLeft = fl.rect ? Math.max(8, fl.rect.left + 12) : 14;
-      badge.style.left = `${toX(badgeMarginLeft)}px`;
-      badge.style.top = `${localTop}px`;
-      const badgeShiftY = getLowerParaShiftY(fl);
-      if (badgeShiftY > 0.5) {
-        state.animBindings.push({ el: badge, dx: 0, dy: badgeShiftY, mode: 'shift' });
-      }
-      frag.appendChild(badge);
-    }
-
-    // ONLY suppress a wrong word's red box for the exact word actively being typed or virtually split at the caret!
-    const isActiveTypingWord = (idx) =>
-      ghostPlan && ghostPlan.activeTypingWordIdx === idx;
-    const isSkippedCursorWord = (idx) =>
-      ghostPlan && ghostPlan.skipWordIdx === idx;
-
+    const isActiveTypingWord = (idx) => ghostPlan && ghostPlan.activeTypingWordIdx === idx;
+    const isSkippedCursorWord = (idx) => ghostPlan && ghostPlan.skipWordIdx === idx;
     const missingGapSlots = new Set(missingGaps.map(g => g.slot));
 
-    // 3b. Render edit marks (distinct delete vs replace vs insert/suffix) + bind smooth lockstep shifts!
+    // 3. Collect all edit marks into per-page draw lists (NO left-margin % badges, NO red Delete tooltip!)
     for (const sp of spans) {
       const spanKey = makeSpanKey(sp);
       const isHovered = state.activeHoverKey === spanKey;
 
-      if (sp.type === 'replace' || sp.type === 'delete') {
-        visibleEditCount++;
-        const isReplace = sp.type === 'replace';
+      if (sp.type === 'chardiff' && sp.wordStart >= 0 && words[sp.wordStart]) {
+        const w = words[sp.wordStart];
+        if (isActiveTypingWord(sp.wordStart) || isSkippedCursorWord(sp.wordStart)) continue;
+        const rect = w.fl.rect;
+        const fz = w.fontSize || w.fl.line.fontSize || 15;
+        const font = w.font || w.fl.line.font || `${fz}px Arial`;
+        const uniformH = Math.max(15, Math.round(fz * 1.18));
+        const localTopY = w.fl.line.baseY - Math.round(fz * 0.92);
+        const lowerShiftY = getLowerParaShiftY(w.fl);
+        const rf = activeLayout ? activeLayout.reflowedWordMap.get(w) : null;
+        const shiftMode = rf ? 'shift' : (lowerShiftY > 0.5 ? 'shift' : 'none');
+        const dx = rf ? (rf.dstX - rf.srcX) : 0;
+        const dy = rf ? (rf.dstBaseY - rf.srcBaseY) : lowerShiftY;
+        const isExpanded = Boolean(activeLayout && activeLayout.key === spanKey);
 
+        const rawTotalW = measureTextCached(font, w.text);
+        const charScale = rawTotalW > 0 ? w.w / rawTotalW : 1;
+        const charX = (k) => w.x + measureTextCached(font, w.text.slice(0, k)) * charScale;
+
+        for (const op of (sp.charOps || [])) {
+          if (op.op === 'del') {
+            const x0 = charX(op.start) - 0.5;
+            const x1 = charX(op.end) + 0.5;
+            pushPageItem(w.fl.page.uid, rect, {
+              kind: 'char-del',
+              x: x0,
+              y: localTopY,
+              w: Math.max(4, x1 - x0),
+              h: uniformH,
+              hovered: isHovered,
+              shiftMode,
+              dx,
+              dy
+            });
+          } else if (op.op === 'ins') {
+            const cxLocal = charX(op.at);
+            const insFz = Math.max(11, Math.round(fz * 0.90));
+            const insFont = `700 ${insFz}px ${font.replace(/^[\d.]+px\s*/, '')}`;
+            const txtW = measureTextCached(insFont, op.text);
+            const bw = Math.max(8, txtW + 3);
+            let ix = cxLocal - bw * 0.5;
+            let iy = localTopY;
+            let ih = uniformH;
+            let baseOff = Math.round(fz * 0.92);
+            if (op.at === 0) {
+              // Leading char (e.g. green "c" before "realtor's") tucked cleanly right before the first letter
+              ix = cxLocal - bw * 0.72;
+            } else if (op.at === w.text.length) {
+              ix = cxLocal + 0.5;
+            } else {
+              // Mid-word char insert (e.g. "r" in "tench"->"trench"): raise slightly so it never overlaps letters
+              const smFz = Math.max(10, Math.round(fz * 0.76));
+              iy = localTopY - Math.round(smFz * 0.65);
+              ih = Math.round(smFz * 1.18);
+              baseOff = Math.round(smFz * 0.95);
+            }
+            pushPageItem(w.fl.page.uid, rect, {
+              kind: 'char-ins',
+              x: ix,
+              y: iy,
+              w: bw,
+              h: ih,
+              baseOffset: baseOff,
+              text: op.text,
+              font: insFont,
+              hovered: isHovered,
+              expanded: isExpanded,
+              shiftMode,
+              dx,
+              dy
+            });
+          }
+        }
+
+        const screenLeft = toX(rect.left + w.x - 4);
+        const screenTop = toY(rect.top + localTopY);
+        state.hoverTargets.push({
+          key: spanKey,
+          left: screenLeft + dx,
+          top: screenTop + dy - 8,
+          right: screenLeft + dx + w.w + 10,
+          bottom: screenTop + dy + uniformH + 4,
+          kind: 'chardiff',
+          anchored: isAnchored
+        });
+      } else if (sp.type === 'replace' || sp.type === 'delete') {
+        const isReplace = sp.type === 'replace';
         const spanWords = [];
         for (let wi = sp.wordStart; wi <= sp.wordEnd; wi++) {
           if (isActiveTypingWord(wi) || isSkippedCursorWord(wi)) continue;
@@ -3311,7 +3557,6 @@
         if (!spanWords.length) continue;
 
         const inReflowTail = activeLayout && spanWords.some(w => activeLayout.reflowedWordMap.has(w));
-
         const origGroups = [];
         for (const w of spanWords) {
           const last = origGroups[origGroups.length - 1];
@@ -3319,10 +3564,7 @@
           else origGroups.push({ fl: w.fl, words: [w] });
         }
 
-        let firstBoxForSpan = null;
-        let lastBoxInfo = null;
         const lowerShiftY = getLowerParaShiftY(origGroups[0].fl);
-
         let wrappedInReflow = false;
         if (inReflowTail) {
           for (const w of spanWords) {
@@ -3340,97 +3582,59 @@
           const rect = grp.fl.rect;
           const fz = grp.fl.line.fontSize || 15;
           const uniformH = Math.max(15, Math.round(fz * 1.18));
-          const top = rect.top + grp.fl.line.baseY - Math.round(fz * 0.92);
-          const bottom = top + uniformH;
-          if (!isAnchored && (bottom <= edRect.top || top >= edRect.bottom)) return;
-
-          const left = rect.left + startW.x - 1;
-          const right = rect.left + endW.x + endW.w + 1;
-          const wBox = Math.max(4, right - left);
-          const hBox = Math.max(12, bottom - top);
-
-          const localLeft = toX(left);
-          const localTop = toY(top);
-          const box = document.createElement('div');
+          const localTopY = grp.fl.line.baseY - Math.round(fz * 0.92);
+          const localLeftX = startW.x - 1;
+          const wBox = Math.max(4, (endW.x + endW.w + 1) - localLeftX);
           const isLastGrp = gi === origGroups.length - 1;
           const isExpandedReplace =
             isReplace &&
             activeLayout &&
             (activeLayout.key === spanKey ||
-              (activeLayout.source === 'cursor-replace' &&
-                activeLayout.key === `cursor-rep:${sp.wordEnd}`));
-          box.className = `dm-del-box${isReplace ? ' dm-rep-box' : ''}${isReplace && isLastGrp ? ' dm-rep-end' : ''}${isHovered ? ' dm-hovered' : ''}${isExpandedReplace ? ' dm-expanded' : ''}`;
-          box.style.left = `${localLeft}px`;
-          box.style.top = `${localTop}px`;
-          box.style.width = `${wBox}px`;
-          box.style.height = `${hBox}px`;
+              (activeLayout.source === 'cursor-replace' && activeLayout.key === `cursor-rep:${sp.wordEnd}`));
 
+          let shiftMode = 'none', dx = 0, dy = 0;
           if (inReflowTail) {
             if (wrappedInReflow) {
-              state.animBindings.push({ el: box, dx: 0, dy: 0, mode: 'fade-out' });
+              shiftMode = 'fade-out';
             } else {
               const rfStart = activeLayout.reflowedWordMap.get(startW);
-              const dx = rfStart ? rfStart.dstX - rfStart.srcX : 0;
-              if (Math.abs(dx) > 0.5) {
-                state.animBindings.push({ el: box, dx, dy: 0, mode: 'shift' });
-              }
+              dx = rfStart ? (rfStart.dstX - rfStart.srcX) : 0;
+              if (Math.abs(dx) > 0.5) shiftMode = 'shift';
             }
           } else if (lowerShiftY > 0.5) {
-            state.animBindings.push({ el: box, dx: 0, dy: lowerShiftY, mode: 'shift' });
+            shiftMode = 'shift';
+            dy = lowerShiftY;
           }
-          frag.appendChild(box);
 
-          if (!firstBoxForSpan) {
-            firstBoxForSpan = { left, top, width: wBox, height: hBox };
-            state.visibleEdits.push({ localLeft, localTop, width: wBox, height: hBox, kind: sp.type, anchored: isAnchored });
-          }
-          lastBoxInfo = { localLeft, localTop, width: wBox, height: hBox };
+          pushPageItem(grp.fl.page.uid, rect, {
+            kind: isReplace ? 'rep' : 'del',
+            x: localLeftX,
+            y: localTopY,
+            w: wBox,
+            h: uniformH,
+            hovered: isHovered,
+            showPip: isReplace && isLastGrp,
+            expanded: isExpandedReplace,
+            shiftMode,
+            dx,
+            dy
+          });
 
-          if (!inReflowTail) {
+          if (!inReflowTail || !wrappedInReflow) {
+            const sLeft = toX(rect.left + localLeftX);
+            const sTop = toY(rect.top + localTopY);
             state.hoverTargets.push({
               key: spanKey,
-              left: localLeft,
-              top: localTop - (isReplace && isLastGrp ? 8 : 0) + lowerShiftY,
-              right: localLeft + wBox + (isReplace && isLastGrp ? 6 : 0),
-              bottom: localTop + hBox + lowerShiftY,
+              left: sLeft + dx - 4,
+              top: sTop + dy - (isReplace && isLastGrp ? 12 : 4),
+              right: sLeft + dx + wBox + (isReplace && isLastGrp ? 10 : 4),
+              bottom: sTop + dy + uniformH + 4,
               kind: sp.type,
               anchored: isAnchored
             });
-          } else if (!wrappedInReflow) {
-            const rfStart = activeLayout.reflowedWordMap.get(startW);
-            const dx = rfStart ? rfStart.dstX - rfStart.srcX : 0;
-            state.hoverTargets.push({
-              key: spanKey,
-              left: localLeft + dx,
-              top: localTop - (isReplace && isLastGrp ? 8 : 0),
-              right: localLeft + dx + wBox + (isReplace && isLastGrp ? 6 : 0),
-              bottom: localTop + hBox,
-              kind: sp.type,
-              anchored: isAnchored
-            });
-          }
-
-          if (state.showAllTags && sp.insertWords.length > 0 && gi === 0 && !isHovered) {
-            const labelTxt = formatPreviewSnippet(scopeInsertWordsForPreview(sp), 5);
-            const estW = Math.min(240, labelTxt.length * 6.2 + 12);
-            const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, left));
-            const hTop = top - 15;
-            if ((isAnchored || hTop > edRect.top + 2) && canPlaceTag(hLeft, hTop, estW)) {
-              placedTags.push({ left: hLeft, top: hTop, width: estW });
-              const tag = document.createElement('div');
-              tag.className = 'dm-interline';
-              tag.textContent = labelTxt;
-              tag.style.left = `${toX(hLeft)}px`;
-              tag.style.top = `${toY(hTop)}px`;
-              if (lowerShiftY > 0.5) {
-                state.animBindings.push({ el: tag, dx: 0, dy: lowerShiftY, mode: 'shift' });
-              }
-              frag.appendChild(tag);
-            }
           }
         });
 
-        // If a reflowed tail span wrapped to new line(s), render its crisp reflowed boxes with fade-in!
         if (inReflowTail && wrappedInReflow) {
           const expGroups = [];
           for (const w of spanWords) {
@@ -3445,43 +3649,27 @@
             const lastRf = eg.items[eg.items.length - 1];
             const fz = activeLayout.fontSize;
             const uniformH = Math.max(15, Math.round(fz * 1.18));
-            const screenTop = activeLayout.pageRect.top + eg.baseY - Math.round(fz * 0.92);
-            const screenLeft = activeLayout.pageRect.left + firstRf.dstX - 1;
-            const screenRight = activeLayout.pageRect.left + lastRf.dstX + lastRf.srcW + 1;
-            const box = document.createElement('div');
+            const ly = eg.baseY - Math.round(fz * 0.92);
+            const lx = firstRf.dstX - 1;
+            const lw = Math.max(4, (lastRf.dstX + lastRf.srcW + 1) - lx);
             const isLastEg = egi === expGroups.length - 1;
-            box.className = `dm-del-box${isReplace ? ' dm-rep-box' : ''}${isReplace && isLastEg ? ' dm-rep-end' : ''}`;
-            box.style.left = `${toX(screenLeft)}px`;
-            box.style.top = `${toY(screenTop)}px`;
-            box.style.width = `${Math.max(4, screenRight - screenLeft)}px`;
-            box.style.height = `${uniformH}px`;
-            box.style.opacity = '0';
-            state.animBindings.push({ el: box, dx: 0, dy: -4, mode: 'fade-in' });
-            frag.appendChild(box);
-            state.hoverTargets.push({
-              key: spanKey,
-              left: toX(screenLeft),
-              top: toY(screenTop) - (isReplace && isLastEg ? 8 : 0),
-              right: toX(screenRight) + (isReplace && isLastEg ? 6 : 0),
-              bottom: toY(screenTop) + uniformH,
-              kind: sp.type,
-              anchored: isAnchored
+            pushPageItem(activeLayout.pageUid, activeLayout.pageRect, {
+              kind: isReplace ? 'rep' : 'del',
+              x: lx,
+              y: ly,
+              w: lw,
+              h: uniformH,
+              hovered: isHovered,
+              showPip: isReplace && isLastEg,
+              expanded: false,
+              shiftMode: 'fade-in',
+              dx: 0,
+              dy: 0
             });
           });
         }
-
-        // On hover over a PURE delete, show a tiny unobtrusive `Delete` confirmation micro-pill
-        if (!isReplace && isHovered && lastBoxInfo) {
-          const pill = document.createElement('div');
-          pill.className = 'dm-del-hover-pill';
-          pill.textContent = 'Delete';
-          pill.style.left = `${Math.max(8, lastBoxInfo.localLeft + lastBoxInfo.width - 36)}px`;
-          pill.style.top = `${lastBoxInfo.localTop - 16}px`;
-          frag.appendChild(pill);
-        }
       } else if (sp.type === 'insert' || sp.type === 'suffix' || sp.type === 'join') {
         const slot = sp.slot;
-        // If this entire insert slot is ONLY whole missing paragraph(s), let the missing-gap renderer place '+' cleanly!
         if (sp.type === 'insert' && missingGapSlots.has(slot)) {
           const prevTargetIdx = slot > 0 ? wordTargetIdx[slot - 1] : -1;
           const prevParaIdx = prevTargetIdx >= 0 ? targetTokens[prevTargetIdx].paraIdx : -1;
@@ -3489,8 +3677,7 @@
           if (!hasSameParaTokens) continue;
         }
 
-        visibleEditCount++;
-        let cx = 0, cTop = 0, cH = 16;
+        let localCx = 0, localCTop = 0, cH = 16;
         let anchorWord = null;
         let anchorFl = null;
         let inlineCharText = '';
@@ -3501,20 +3688,25 @@
           anchorWord = lw;
           anchorFl = lw.fl;
           const sameLine = lw.fl === rw.fl;
-          cx = sameLine
-            ? lw.fl.rect.left + (lw.x + lw.w + rw.x) / 2 - 3
-            : lw.fl.rect.left + lw.x + lw.w + 0.5;
-          cTop = lw.fl.rect.top + lw.y - 1;
-          cH = lw.h + 2;
+          localCx = sameLine ? (lw.x + lw.w + rw.x) / 2 - 4 : lw.x + lw.w + 0.5;
+          localCTop = lw.fl.line.baseY - Math.round((lw.fontSize || 15) * 0.92);
+          cH = Math.max(15, Math.round((lw.fontSize || 15) * 1.18));
           inlineCharText = '-';
         } else if (sp.type === 'suffix' && words[sp.wordStart]) {
           anchorWord = words[sp.wordStart];
           anchorFl = anchorWord.fl;
-          cx = anchorFl.rect.left + anchorWord.x + anchorWord.w + 0.5;
-          cTop = anchorFl.rect.top + anchorWord.y - 1;
-          cH = anchorWord.h + 2;
-          if (sp.insertWords.length === 1 && sp.insertWords[0].length <= 2) {
-            inlineCharText = sp.insertWords[0];
+          const fz = anchorWord.fontSize || anchorFl.line.fontSize || 15;
+          localCx = anchorWord.x + anchorWord.w + 0.5;
+          localCTop = anchorFl.line.baseY - Math.round(fz * 0.92);
+          cH = Math.max(15, Math.round(fz * 1.18));
+          // Show crisp inline green suffix when it's short and fits cleanly without overlapping next word!
+          if (sp.insertWords.length === 1 && sp.insertWords[0].length <= 4) {
+            const nextW = sp.wordStart + 1 < words.length && words[sp.wordStart + 1].fl === anchorFl ? words[sp.wordStart + 1] : null;
+            const availGap = nextW ? (nextW.x - (anchorWord.x + anchorWord.w)) : 999;
+            const sfxW = measureTextCached(anchorWord.font || anchorFl.line.font || `${fz}px Arial`, sp.insertWords[0]);
+            if (sp.insertWords[0].length <= 2 || sfxW <= availGap + 2) {
+              inlineCharText = sp.insertWords[0];
+            }
           }
         } else {
           const firstInsPara = sp.insertTokens?.[0]?.paraIdx;
@@ -3531,162 +3723,140 @@
           if (anchorBeforeNext) {
             anchorWord = words[slot];
             anchorFl = anchorWord.fl;
-            cx = anchorFl.rect.left + anchorWord.x - 3;
-            cTop = anchorFl.rect.top + anchorWord.y - 1;
+            localCx = anchorWord.x - 3;
+            localCTop = anchorWord.y - 1;
             cH = anchorWord.h + 2;
           } else if (slot > 0 && words[slot - 1]) {
             anchorWord = words[slot - 1];
             anchorFl = anchorWord.fl;
-            cx = anchorFl.rect.left + anchorWord.x + anchorWord.w + 1.5;
-            cTop = anchorFl.rect.top + anchorWord.y - 1;
+            // Place tick cleanly right after the previous word (before the trailing space!)
+            localCx = anchorWord.x + anchorWord.w + 1.0;
+            localCTop = anchorWord.y - 1;
             cH = anchorWord.h + 2;
           } else if (words.length > 0) {
             anchorWord = words[0];
             anchorFl = anchorWord.fl;
-            cx = anchorFl.rect.left + anchorWord.x - 3;
-            cTop = anchorFl.rect.top + anchorWord.y - 1;
+            localCx = anchorWord.x - 3;
+            localCTop = anchorWord.y - 1;
             cH = anchorWord.h + 2;
           } else continue;
         }
 
-        if (!isAnchored && (cTop + cH <= edRect.top || cTop >= edRect.bottom)) continue;
+        const screenCx = anchorFl.rect.left + localCx;
+        const screenCTop = anchorFl.rect.top + localCTop;
         if (
           ((activeLayout && activeLayout.source === 'cursor') || paceBeat) &&
           ghostPlan?.caretPos &&
-          Math.abs(cx - ghostPlan.caretPos.left) < 14 &&
-          Math.abs(cTop - ghostPlan.caretPos.top) < 18
+          Math.abs(screenCx - ghostPlan.caretPos.left) < 16 &&
+          Math.abs(screenCTop - ghostPlan.caretPos.top) < 18
         ) continue;
 
-        const localCx = toX(cx);
-        const localCTop = toY(cTop);
-        const isSpanExpanded = activeLayout && activeLayout.key === spanKey;
-        let markEl;
-        if (inlineCharText) {
-          markEl = document.createElement('div');
-          markEl.className = `dm-ins-char${isHovered ? ' dm-hovered' : ''}${isSpanExpanded ? ' dm-expanded' : ''}`;
-          markEl.textContent = inlineCharText;
-          markEl.style.left = `${localCx}px`;
-          markEl.style.top = `${localCTop}px`;
-          markEl.style.height = `${Math.max(14, cH)}px`;
-          markEl.style.fontFamily = anchorWord?.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'inherit';
-          markEl.style.fontSize = `${Math.max(12, Math.round(anchorWord?.fontSize || anchorFl?.line?.fontSize || 15))}px`;
-        } else {
-          markEl = document.createElement('div');
-          markEl.className = `dm-ins-tick${isHovered ? ' dm-hovered' : ''}${isSpanExpanded ? ' dm-expanded' : ''}`;
-          markEl.style.left = `${localCx}px`;
-          markEl.style.top = `${localCTop}px`;
-          markEl.style.height = `${Math.max(13, cH)}px`;
-        }
-
+        const isSpanExpanded = Boolean(activeLayout && activeLayout.key === spanKey);
         const rfTick = activeLayout && anchorWord ? activeLayout.reflowedWordMap.get(anchorWord) : null;
         const tickLowerShiftY = getLowerParaShiftY(anchorFl);
-        if (rfTick) {
-          state.animBindings.push({ el: markEl, dx: rfTick.dstX - rfTick.srcX, dy: rfTick.dstBaseY - rfTick.srcBaseY, mode: 'shift' });
-        } else if (tickLowerShiftY > 0.5) {
-          state.animBindings.push({ el: markEl, dx: 0, dy: tickLowerShiftY, mode: 'shift' });
-        }
-        frag.appendChild(markEl);
+        const tickDx = rfTick ? (rfTick.dstX - rfTick.srcX) : 0;
+        const tickDy = rfTick ? (rfTick.dstBaseY - rfTick.srcBaseY) : tickLowerShiftY;
+        const shiftMode = (Math.abs(tickDx) > 0.5 || Math.abs(tickDy) > 0.5) ? 'shift' : 'none';
 
-        state.visibleEdits.push({ localLeft: localCx - 5, localTop: localCTop, width: 12, height: cH, kind: 'insert', anchored: isAnchored });
-        const tickDx = rfTick ? rfTick.dstX - rfTick.srcX : 0;
-        const tickDy = rfTick ? rfTick.dstBaseY - rfTick.srcBaseY : tickLowerShiftY;
-        if (!inlineCharText) {
+        if (inlineCharText) {
+          const fz = Math.max(12, Math.round(anchorWord?.fontSize || anchorFl?.line?.fontSize || 15));
+          const fam = anchorWord?.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'Arial';
+          const cFont = `700 ${fz}px ${fam}`;
+          const bw = Math.max(8, measureTextCached(cFont, inlineCharText) + 4);
+          pushPageItem(anchorFl.page.uid, anchorFl.rect, {
+            kind: 'char-ins',
+            x: localCx,
+            y: localCTop,
+            w: bw,
+            h: Math.max(14, cH),
+            baseOffset: Math.round(fz * 0.92),
+            text: inlineCharText,
+            font: cFont,
+            hovered: isHovered,
+            expanded: isSpanExpanded,
+            shiftMode,
+            dx: tickDx,
+            dy: tickDy
+          });
+          // Forgiving hover hitbox even on inline suffixes so hovering expands any multi-word suffix cleanly!
+          const sx = toX(screenCx);
+          const sy = toY(screenCTop);
           state.hoverTargets.push({
             key: spanKey,
-            left: localCx + tickDx - 11,
-            top: localCTop + tickDy - 12,
-            right: localCx + tickDx + 11,
-            bottom: localCTop + tickDy + cH + 4,
+            left: sx + tickDx - 8,
+            top: sy + tickDy - 8,
+            right: sx + tickDx + bw + 8,
+            bottom: sy + tickDy + cH + 6,
+            kind: sp.type,
+            anchored: isAnchored
+          });
+        } else {
+          pushPageItem(anchorFl.page.uid, anchorFl.rect, {
+            kind: 'tick',
+            x: localCx,
+            y: localCTop,
+            w: 2,
+            h: Math.max(13, cH),
+            hovered: isHovered,
+            expanded: isSpanExpanded,
+            shiftMode,
+            dx: tickDx,
+            dy: tickDy
+          });
+          const sx = toX(screenCx);
+          const sy = toY(screenCTop);
+          state.hoverTargets.push({
+            key: spanKey,
+            left: sx + tickDx - 16,
+            top: sy + tickDy - 14,
+            right: sx + tickDx + 16,
+            bottom: sy + tickDy + cH + 6,
             kind: sp.type,
             anchored: isAnchored
           });
         }
-
-        if (state.showAllTags && !isHovered) {
-          const labelTxt = formatPreviewSnippet(sp.type === 'suffix' ? sp.insertWords : scopeInsertWordsForPreview(sp), 5);
-          const estW = Math.min(240, labelTxt.length * 6.2 + 12);
-          const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, cx));
-          const hTop = cTop - 16;
-          if ((isAnchored || hTop > edRect.top + 2) && canPlaceTag(hLeft, hTop, estW)) {
-            placedTags.push({ left: hLeft, top: hTop, width: estW });
-            const tag = document.createElement('div');
-            tag.className = 'dm-interline';
-            tag.textContent = labelTxt;
-            tag.style.left = `${toX(hLeft)}px`;
-            tag.style.top = `${toY(hTop)}px`;
-            if (tickLowerShiftY > 0.5) {
-              state.animBindings.push({ el: tag, dx: 0, dy: tickLowerShiftY, mode: 'shift' });
-            }
-            frag.appendChild(tag);
-          }
-        }
       }
     }
 
-    // 3c. Flag accidental double spaces between consecutive matched words on the same line
+    // 3b. Flag accidental double spaces ONLY between matched words with NO active insert/caret in that gap
     for (let wi = 0; wi + 1 < words.length; wi++) {
       if (wordStates[wi] !== 'matched' || wordStates[wi + 1] !== 'matched') continue;
+      if (alignment.slotGhosts[wi + 1] && alignment.slotGhosts[wi + 1].length > 0) continue;
       const w1 = words[wi], w2 = words[wi + 1];
       if (w1.fl !== w2.fl) continue;
       const gap = w2.x - (w1.x + w1.w);
       const fz = w1.fl.line.fontSize || 15;
       if (gap >= fz * 0.56 && gap <= fz * 2.2) {
-        const rect = w1.fl.rect;
-        const left = rect.left + w1.x + w1.w + 1;
-        const top = rect.top + w1.fl.line.baseY - Math.round(fz * 0.92);
-        const h = Math.max(15, Math.round(fz * 1.18));
-        const wBox = Math.max(4, gap - 2);
-        if (isAnchored || (top + h > edRect.top && top < edRect.bottom)) {
-          const box = document.createElement('div');
-          box.className = 'dm-del-box';
-          box.style.left = `${toX(left)}px`;
-          box.style.top = `${toY(top)}px`;
-          box.style.width = `${wBox}px`;
-          box.style.height = `${h}px`;
-          const rf1 = activeLayout ? activeLayout.reflowedWordMap.get(w1) : null;
-          const dsLowerY = getLowerParaShiftY(w1.fl);
-          if (rf1) {
-            state.animBindings.push({ el: box, dx: rf1.dstX - rf1.srcX, dy: rf1.dstBaseY - rf1.srcBaseY, mode: 'shift' });
-          } else if (dsLowerY > 0.5) {
-            state.animBindings.push({ el: box, dx: 0, dy: dsLowerY, mode: 'shift' });
-          }
-          frag.appendChild(box);
+        if (ghostPlan?.caretPos && Math.abs(ghostPlan.caretPos.top - (w1.fl.rect.top + w1.y)) < 18) {
+          const cx = ghostPlan.caretPos.left - w1.fl.rect.left;
+          if (cx >= w1.x + w1.w - 3 && cx <= w2.x + 3) continue;
         }
+        const rf1 = activeLayout ? activeLayout.reflowedWordMap.get(w1) : null;
+        const dsLowerY = getLowerParaShiftY(w1.fl);
+        const dx = rf1 ? (rf1.dstX - rf1.srcX) : 0;
+        const dy = rf1 ? (rf1.dstBaseY - rf1.srcBaseY) : dsLowerY;
+        pushPageItem(w1.fl.page.uid, w1.fl.rect, {
+          kind: 'del',
+          x: w1.x + w1.w + 1,
+          y: w1.fl.line.baseY - Math.round(fz * 0.92),
+          w: Math.max(4, gap - 2),
+          h: Math.max(15, Math.round(fz * 1.18)),
+          hovered: false,
+          shiftMode: (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) ? 'shift' : 'none',
+          dx,
+          dy
+        });
       }
     }
 
-    // 3d. Render missing-paragraph insertion markers cleanly in the blank gap (with hover reflow preview!)
+    // 3c. Missing-paragraph insertion markers (NO left-margin 0% badges!)
     for (const gap of missingGaps) {
       const pos = resolveMissingGapPosition(gap, bodyLeftX, bodyFirstIndent);
       if (!pos) continue;
-      const { refFl, tickX, gapTop, gapBaseY, cH } = pos;
-      if (!isAnchored && (gapTop + 18 <= edRect.top || gapTop >= edRect.bottom)) continue;
-
-      visibleEditCount++;
+      const { refFl, tickX, tickLocalX, gapTop, gapBaseY, cH } = pos;
       const gKey = makeGapKey(gap);
       const isHovered = state.activeHoverKey === gKey;
       const gapShiftY = (activeLayout && activeLayout.key === gKey) ? 0 : getLowerBaseYShiftY(refFl.page.uid, gapBaseY);
-
-      const localGapTop = toY(gapTop);
-      if (canPlaceBadge(localGapTop)) {
-        placedBadgeTops.push(localGapTop);
-        const badge = document.createElement('div');
-        badge.className = 'dm-p-badge wip';
-        badge.textContent = '0%';
-        badge.title = `Missing ${gap.targetPara.label} — hover + to preview, click blank space to type, or click badge to copy`;
-        const badgeMarginLeft = refFl.rect ? Math.max(8, refFl.rect.left + 12) : 14;
-        badge.style.left = `${toX(badgeMarginLeft)}px`;
-        badge.style.top = `${localGapTop}px`;
-        badge.addEventListener('click', () => {
-          navigator.clipboard?.writeText(gap.targetPara.text);
-          showToast(`Copied ${gap.targetPara.label} ✓`);
-        });
-        if (gapShiftY > 0.5) {
-          state.animBindings.push({ el: badge, dx: 0, dy: gapShiftY, mode: 'shift' });
-        }
-        frag.appendChild(badge);
-      }
-
       const hideTick =
         (activeLayout &&
           activeLayout.source === 'cursor' &&
@@ -3694,56 +3864,44 @@
           activeLayout.paraIdx === gap.targetPara.idx) ||
         (paceBeat && ghostPlan?.paraIdx === gap.targetPara.idx);
 
-      const localTickX = toX(tickX);
       if (!hideTick) {
-        const isGapExpanded = activeLayout && activeLayout.key === gKey;
-        const tick = document.createElement('div');
-        tick.className = `dm-ins-tick${isHovered ? ' dm-hovered' : ''}${isGapExpanded ? ' dm-expanded' : ''}`;
-        tick.style.left = `${localTickX}px`;
-        tick.style.top = `${localGapTop}px`;
-        tick.style.height = `${cH}px`;
-        if (gapShiftY > 0.5) {
-          state.animBindings.push({ el: tick, dx: 0, dy: gapShiftY, mode: 'shift' });
-        }
-        frag.appendChild(tick);
+        const isGapExpanded = Boolean(activeLayout && activeLayout.key === gKey);
+        pushPageItem(refFl.page.uid, refFl.rect, {
+          kind: 'tick',
+          x: tickLocalX,
+          y: gapTop - refFl.rect.top,
+          w: 2,
+          h: cH,
+          hovered: isHovered,
+          expanded: isGapExpanded,
+          shiftMode: gapShiftY > 0.5 ? 'shift' : 'none',
+          dx: 0,
+          dy: gapShiftY
+        });
 
+        const localTickX = toX(tickX);
+        const localGapTop = toY(gapTop);
         state.hoverTargets.push({
           key: gKey,
-          left: localTickX - 12,
-          top: localGapTop + gapShiftY - 12,
-          right: localTickX + 12,
-          bottom: localGapTop + gapShiftY + cH + 4,
+          left: localTickX - 18,
+          top: localGapTop + gapShiftY - 14,
+          right: localTickX + 18,
+          bottom: localGapTop + gapShiftY + cH + 6,
           kind: 'missing-gap',
           anchored: isAnchored
         });
       }
-
-      state.visibleEdits.push({ localLeft: localTickX - 5, localTop: localGapTop, width: 12, height: cH, kind: 'insert', anchored: isAnchored });
-      if (state.showAllTags && !hideTick && !isHovered) {
-        const wordsPreview = Engine.tokenizeWords(gap.targetPara.text).map(w => w.raw);
-        const labelTxt = `Add ${gap.targetPara.label}: ${formatPreviewSnippet(wordsPreview, 5)}`;
-        const estW = Math.min(280, labelTxt.length * 6.2 + 12);
-        const hLeft = Math.max(edRect.left + 8, Math.min(pageRight - estW, tickX));
-        const hTop = gapTop - 16;
-        if ((isAnchored || hTop > edRect.top + 2) && canPlaceTag(hLeft, hTop, estW)) {
-          placedTags.push({ left: hLeft, top: hTop, width: estW });
-          const tag = document.createElement('div');
-          tag.className = 'dm-interline';
-          tag.textContent = labelTxt;
-          tag.style.left = `${toX(hLeft)}px`;
-          tag.style.top = `${toY(hTop)}px`;
-          if (gapShiftY > 0.5) {
-            state.animBindings.push({ el: tag, dx: 0, dy: gapShiftY, mode: 'shift' });
-          }
-          frag.appendChild(tag);
-        }
-      }
     }
 
-    $nextBtn.textContent = visibleEditCount > 0 ? `Next (${visibleEditCount})` : 'Done';
+    // Paint 1 crisp Retina canvas per visible page!
+    lastPageDrawItems = pageItemsMap;
+    for (const [uid, entry] of pageItemsMap.entries()) {
+      const canvas = paintMarksOnPageCanvas(uid, entry.pageRect, entry.items, state.animProgress, activeLayout, toX, toY);
+      liveChildren.push(canvas);
+    }
 
-    // Atomic swap — prevents single-frame blank flash when typing!
-    activeLiveLayer.replaceChildren(frag);
+    // Atomic DOM update with only ~2-4 canvas nodes total (instead of 250+ DOM divs!)
+    activeLiveLayer.replaceChildren(...liveChildren);
     if (anchor) {
       $liveLayer.innerHTML = '';
       lastRenderedLayoutSig = getMountedCanvasSignature(anchor);
@@ -3751,17 +3909,17 @@
       $scrollLive.innerHTML = '';
     }
 
-    // 4. Paint or smoothly animate the in-canvas reflow compositor!
+    // 4. Paint or smoothly animate the in-canvas reflow compositor
     if (activeLayout && expandCanvas) {
       if (shouldAnimateOpen) {
         paintCanvasExpansion(expandCanvas, activeLayout, state.animProgress, toX, toY);
-        applyOverlayBindings(state.animBindings, state.animProgress);
-        startExpansionAnim(1, activeLayout.source === 'hover' ? 145 : 115);
+        startExpansionAnim(1, activeLayout.source === 'hover' ? 120 : 95);
       } else {
         paintCanvasExpansion(expandCanvas, activeLayout, state.animProgress, toX, toY);
-        applyOverlayBindings(state.animBindings, state.animProgress);
       }
     }
+
+    recordPerfSample('renderSamples', performance.now() - renderT0);
   }
 
   function updateLiveProgressMeter(stream) {
@@ -3935,7 +4093,8 @@
       return null;
     }
 
-    // 3. Caret is on an existing text line `hitLine` — locate exact `cursorSlot` in the flat word stream!
+    // 3. Caret is on an existing text line `hitLine` — locate exact `cursorSlot` with generous
+    //    whitespace-aware edge tolerances so BOTH "Micha| and" and "Micha |and" map cleanly to slot = i+1!
     const localCursorX = cRect.left - hitLine.rect.left;
     const hitBodyLineIdx = bodyLines.indexOf(hitLine);
     let cursorSlot = 0;
@@ -3949,10 +4108,12 @@
       } else if (w.bodyLineIdx === hitBodyLineIdx) {
         const wLeft = w.x;
         const wRight = w.x + w.w;
-        if (localCursorX >= wRight - 1.5) {
+        const rightTol = Math.min(3.5, Math.max(2.0, w.w * 0.22));
+        const leftTol = Math.min(3.2, Math.max(1.8, w.w * 0.22));
+        if (localCursorX >= wRight - rightTol) {
           cursorSlot = i + 1;
-          touchedWord = (localCursorX - wRight) <= 3.0;
-        } else if (localCursorX > wLeft + Math.min(3.5, w.w * 0.3) && localCursorX < wRight - 1.5) {
+          touchedWord = (localCursorX - wRight) <= 2.5;
+        } else if (localCursorX > wLeft + leftTol && localCursorX < wRight - rightTol) {
           splitWordIdx = i;
           cursorSlot = i + 1;
           touchedWord = true;
@@ -3965,7 +4126,7 @@
       }
     }
 
-    // Virtual cursor-split when caret sits strictly inside a glued word (e.g. "cos|In" or "essay,|I")
+    // Virtual cursor-split when caret sits strictly inside a glued word (e.g. "value|Alternatively,")
     let evalWords = words;
     let evalAlignment = alignment;
     if (splitWordIdx >= 0 && alignment.wordStates[splitWordIdx] === 'wrong') {
@@ -3995,7 +4156,10 @@
         ];
         evalAlignment = Engine.alignWordStreamAffine(evalWords, targetTokens, {
           allowLeadSkip,
-          allowTrailSkip
+          allowTrailSkip,
+          rarePos: stream.rarePos,
+          uniqueStrictIdx: stream.uniqueStrictIdx,
+          semanticLenient: state.semanticLenient
         });
         cursorSlot = splitWordIdx + 1;
         touchedWord = true;
@@ -4012,6 +4176,18 @@
       beforeNextParaWord,
       targetTokens
     });
+
+    const nearSp = (stream.spans || []).find(
+      sp => sp.slot === cursorSlot || (sp.wordStart >= 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1)
+    );
+    const debugInfo = {
+      lineIdx: hitBodyLineIdx,
+      slot: cursorSlot,
+      touched: touchedWord ? 1 : 0,
+      leftW: cursorSlot > 0 && evalWords[cursorSlot - 1] ? evalWords[cursorSlot - 1].text : '',
+      rightW: cursorSlot < evalWords.length && evalWords[cursorSlot] ? evalWords[cursorSlot].text : '',
+      nearSpan: nearSp ? `${nearSp.type}(${nearSp.deleteText || ''}->${(nearSp.insertWords || []).slice(0, 3).join(' ')})` : 'none'
+    };
 
     const skipWordIdx =
       splitWordIdx >= 0 &&
@@ -4037,18 +4213,16 @@
         x: cRect.left,
         y: cRect.top,
         skipWordIdx: -1,
-        activeTypingWordIdx: -1
+        activeTypingWordIdx: -1,
+        debugInfo
       };
     }
 
     const pageRect = hitLine.rect;
 
-    // If cursor is sitting directly next to an undeleted `replace` phrase (e.g. "both artists and histori|" or "or|"),
-    // expand ONLY that compact replace span cleanly right AFTER the orange words, leaving a clear transparent corridor
-    // over the blinking caret so it is NEVER hidden!
     if (ghost.hasWrongImmediatelyAhead) {
       const touchingReplaceSpan = (stream.spans || []).find(
-        sp => sp.type === 'replace' && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
+        sp => (sp.type === 'replace' || sp.type === 'chardiff') && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
       );
       if (touchingReplaceSpan && words[touchingReplaceSpan.wordEnd]) {
         const endW = words[touchingReplaceSpan.wordEnd];
@@ -4061,6 +4235,7 @@
           caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
           skipWordIdx: -1,
           activeTypingWordIdx: -1,
+          debugInfo,
           expansionReq: {
             key: `cursor-rep:${touchingReplaceSpan.wordEnd}`,
             source: 'cursor-replace',
@@ -4097,6 +4272,7 @@
           caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
           skipWordIdx: -1,
           activeTypingWordIdx: -1,
+          debugInfo,
           expansionReq: {
             key: `cursor-rep:${ghost.replaceEndWordIdx}`,
             source: 'cursor-replace',
@@ -4120,7 +4296,6 @@
       return null;
     }
 
-    // Build real in-canvas reflow expansion descriptor anchored directly to the blinking caret!
     const caretLocalX = cRect.left - pageRect.left;
     const caretLocalTop = cRect.top - pageRect.top;
     const anchorWordIdx = splitWordIdx >= 0 ? splitWordIdx : Math.max(-1, cursorSlot - 1);
@@ -4142,6 +4317,7 @@
       }
     }
 
+    const isAdditivePrefix = ghost.prefixTrim > 0;
     return {
       mode: 'inline',
       paraIdx: ghost.ghostParaIdx,
@@ -4152,10 +4328,12 @@
       caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
       skipWordIdx,
       activeTypingWordIdx,
+      debugInfo,
       expansionReq: {
         key: `cursor:${ghost.ghostParaIdx}:${anchorWordIdx}`,
         source: 'cursor',
-        kind: 'cursor',
+        kind: isAdditivePrefix ? 'suffix' : 'cursor',
+        isAdditivePrefix,
         paraIdx: ghost.ghostParaIdx,
         page: hitLine.page,
         canvasEl: hitLine.canvasEl,
@@ -4164,8 +4342,8 @@
         insertLine: hitLine,
         insertStartX: caretLocalX + 1.5,
         expandedText: ghost.ghostText,
-        noLeadingSpace: true,
-        highlightFirstWord: true,
+        noLeadingSpace: ghost.noLeadingSpace,
+        highlightFirstWord: !isAdditivePrefix,
         splitRightSlice,
         caretLocalX,
         caretLocalTop,
@@ -4364,20 +4542,20 @@
   }
 
   function setViewMode(mode) {
-    state.viewMode = mode;
-    if (mode !== 'real') state.lastActiveViewMode = mode;
-    shadow.querySelectorAll('#dm-view-seg button').forEach(b => b.classList.toggle('on', b.dataset.v === mode));
-    if (!state.isHidden && mode === 'live') requestCanvasSnapshot();
+    const valid = mode === 'updated' ? 'updated' : 'live';
+    state.viewMode = valid;
+    state.lastActiveViewMode = valid;
+    shadow.querySelectorAll('#dm-view-seg button').forEach(b => b.classList.toggle('on', b.dataset.v === valid));
+    logEvent('toolbar', `view=${valid}`);
+    if (!state.isHidden && valid === 'live') requestCanvasSnapshot();
     renderCurrentMode();
   }
 
-  function setHidden(hidden, persist = true) {
+  function setHidden(hidden) {
     const nextHidden = Boolean(hidden);
-    if (nextHidden && !state.isHidden && state.viewMode !== 'real') {
-      state.lastActiveViewMode = state.viewMode;
-    }
     state.isHidden = nextHidden;
     if ($bar) $bar.classList.toggle('dm-hidden', nextHidden);
+    logEvent('toolbar', `hidden=${nextHidden ? 1 : 0}`);
     if (nextHidden) {
       $movesPop.classList.remove('open');
       $modalRoot.innerHTML = '';
@@ -4395,12 +4573,11 @@
       $hoverRoot.innerHTML = '';
       hideUpdatedSheets();
     } else {
-      const restoreMode = state.viewMode === 'real' ? (state.lastActiveViewMode || 'live') : state.viewMode;
+      const restoreMode = state.lastActiveViewMode || 'live';
       setViewMode(restoreMode);
       updateCadenceIndicator();
-    }
-    if (persist) {
-      Storage.set(STORAGE_KEY_HIDDEN, nextHidden);
+      if (!state.hookAlive) ensureMainHookInjected();
+      else requestCanvasSnapshot();
     }
   }
 
@@ -4807,12 +4984,7 @@
     const btn = e.target.closest('button');
     if (btn) setViewMode(btn.dataset.v);
   });
-  $nextBtn.addEventListener('click', jumpToNextEdit);
-  $hintsBtn.addEventListener('click', () => {
-    state.showAllTags = !state.showAllTags;
-    $hintsBtn.classList.toggle('active', state.showAllTags);
-    renderLiveEdit();
-  });
+
   function setSemanticLenient(enabled, persist = true) {
     const next = Boolean(enabled);
     state.semanticLenient = next;
@@ -4820,12 +4992,13 @@
     if ($flexBtn) {
       $flexBtn.classList.toggle('active', next);
       $flexBtn.title = next
-        ? 'Semantic leniency ON — allow synonyms like fields ≈ dimensions (Alt+L)'
+        ? 'Semantic leniency ON — allow synonyms like beneficial ≈ better (Alt+L)'
         : 'Semantic leniency OFF — exact word matching (Alt+L)';
     }
     if (persist) {
       Storage.set(STORAGE_KEY_SEMANTIC, next);
     }
+    logEvent('toolbar', `flex=${next ? 1 : 0}`);
     rebuildFullBlueprint();
     if (!state.isHidden) renderCurrentMode();
   }
@@ -4833,12 +5006,35 @@
   $paceBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
   $paceBtn.addEventListener('click', () => {
     setPaceEnabled(!state.pace.enabled);
-    showToast(state.pace.enabled ? 'Reflective pacing on (Natural)' : 'Reflective pacing off');
+    logEvent('toolbar', `pace=${state.pace.enabled ? 1 : 0}`);
+    showToast(state.pace.enabled ? 'Reflective pacing on (Revision)' : 'Reflective pacing off');
   });
   $flexBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
   $flexBtn.addEventListener('click', () => {
     setSemanticLenient(!state.semanticLenient);
     showToast(state.semanticLenient ? 'Semantic leniency on (Flex)' : 'Exact wording mode');
+  });
+  $logsBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
+  $logsBtn.addEventListener('click', () => {
+    state.logs.enabled = !state.logs.enabled;
+    if (state.logs.enabled) {
+      if (!state.logs.startTs) state.logs.startTs = Date.now();
+      logEvent('session_start', `v${VERSION} mode=${state.viewMode} flex=${state.semanticLenient ? 1 : 0} pace=${state.pace.enabled ? 1 : 0} pages=${state.pages.length}`);
+      showToast('Activity logging ON — click Copy anytime');
+    } else {
+      showToast(`Logging paused (${state.logs.entries.length} events kept)`);
+    }
+    updateLogsButtonUi();
+  });
+  $logsCopyBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
+  $logsCopyBtn.addEventListener('click', async () => {
+    const txt = buildAgentLogText();
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast(`Copied ${state.logs.entries.length} log events ✓`);
+    } catch (_) {
+      showToast('Copy failed — check clipboard permissions');
+    }
   });
   $rereadSkip.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -4851,32 +5047,36 @@
   });
   setInterval(() => {
     if (!state.isHidden) updateCadenceIndicator();
-  }, 1000);
-  $movesBtn.addEventListener('click', () => $movesPop.classList.toggle('open'));
-  shadow.getElementById('dm-bp-btn').addEventListener('click', openBlueprintModal);
+  }, 1500);
+  $movesBtn.addEventListener('click', () => {
+    $movesPop.classList.toggle('open');
+    logEvent('toolbar', 'moves_toggle');
+  });
+  shadow.getElementById('dm-bp-btn').addEventListener('click', () => {
+    logEvent('toolbar', 'blueprint_open');
+    openBlueprintModal();
+  });
   $hideBtn.addEventListener('click', () => setHidden(true));
 
   window.addEventListener('keydown', (e) => {
     if (state.isHidden) return;
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       state.lastKeystrokeTs = Date.now();
-      state.cursorCollapseByPointer = false;
       recordTypingKeystroke(e);
+      if (state.logs.enabled && (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter' || e.key === ' ' || e.key.startsWith('Arrow'))) {
+        logEvent('key', e.key === ' ' ? 'Space' : e.key);
+      }
     }
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     const k = e.key.toLowerCase();
     if (k === 'v' || k === 'h') {
-      const order = ['live', 'updated', 'real'];
-      const next = order[(order.indexOf(state.viewMode) + 1) % order.length];
+      const next = state.viewMode === 'live' ? 'updated' : 'live';
       setViewMode(next);
-      showToast(next === 'live' ? 'Edit mode' : next === 'updated' ? 'Preview mode' : 'Overlay off');
-      e.preventDefault();
-    } else if (k === 'n') {
-      jumpToNextEdit();
+      showToast(next === 'live' ? 'Edit mode' : 'Preview mode');
       e.preventDefault();
     } else if (k === 'p') {
       setPaceEnabled(!state.pace.enabled);
-      showToast(state.pace.enabled ? 'Reflective pacing on (Natural)' : 'Reflective pacing off');
+      showToast(state.pace.enabled ? 'Reflective pacing on (Revision)' : 'Reflective pacing off');
       e.preventDefault();
     } else if (k === 'l') {
       setSemanticLenient(!state.semanticLenient);
@@ -4887,15 +5087,16 @@
     }
   });
 
-  // Passive mouse hover tracking for smooth in-canvas reflow expansion (never blocks clicks/selection!)
+  // Passive mouse hover tracking for smooth in-canvas reflow expansion
   let hoverRaf = null;
   document.addEventListener('mousemove', (e) => {
+    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
     const movedEnough =
       Math.abs(e.clientX - state.lastMouse.x) > 1.5 ||
       Math.abs(e.clientY - state.lastMouse.y) > 1.5;
     state.lastMouse.x = e.clientX;
     state.lastMouse.y = e.clientY;
-    if (!movedEnough || state.viewMode !== 'live' || state.isMouseDown) return;
+    if (!movedEnough) return;
     if (hoverRaf) return;
     hoverRaf = requestAnimationFrame(() => {
       hoverRaf = null;
@@ -4903,8 +5104,8 @@
     });
   }, { passive: true });
   document.addEventListener('mousedown', () => {
+    if (state.isHidden) return;
     state.isMouseDown = true;
-    state.cursorCollapseByPointer = false;
     $hoverRoot.innerHTML = '';
     if (state.hoverLeaveTimer) {
       clearTimeout(state.hoverLeaveTimer);
@@ -4922,17 +5123,18 @@
         const ctx = state.animCanvasEl.getContext('2d');
         if (ctx) ctx.clearRect(0, 0, state.animCanvasEl.width, state.animCanvasEl.height);
       }
-      applyOverlayBindings(state.animBindings, 0);
     }
   }, true);
   document.addEventListener('mouseup', () => {
+    if (!state.isMouseDown) return;
     state.isMouseDown = false;
-    setTimeout(scheduleRender, 25);
+    if (!state.isHidden) setTimeout(scheduleRender, 20);
   }, true);
 
   let cursorRaf = null;
   let cursorOnlyTimer = null;
   function scheduleRender() {
+    if (state.isHidden) return;
     if (cursorOnlyTimer) { clearTimeout(cursorOnlyTimer); cursorOnlyTimer = null; }
     if (cursorRaf) return;
     cursorRaf = requestAnimationFrame(() => {
@@ -4940,29 +5142,38 @@
       renderCurrentMode();
     });
   }
-  function scheduleCursorMoveRender() {
+  function scheduleCursorMoveRender(delayMs = 28) {
+    if (state.isHidden) return;
     if (cursorOnlyTimer) clearTimeout(cursorOnlyTimer);
     cursorOnlyTimer = setTimeout(() => {
       cursorOnlyTimer = null;
       scheduleRender();
-    }, 24);
+    }, delayMs);
   }
-  document.addEventListener('keyup', scheduleCursorMoveRender, true);
+  document.addEventListener('keyup', (e) => {
+    if (state.isHidden) return;
+    if (e.key && e.key.startsWith('Arrow')) scheduleCursorMoveRender(12);
+    else scheduleCursorMoveRender(55);
+  }, true);
 
   let observedCaretEl = null;
   let observedCursorWrapper = null;
   let caretObserver = null;
   let lastObservedCaretPosKey = '';
   function onCaretMutation() {
-    if (state.isHidden || state.viewMode !== 'live') return;
+    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
     const el = observedCaretEl || document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') || document.querySelector('.kix-cursor-caret');
     if (!el) return;
     const r = el.getBoundingClientRect();
-    // Ignore 500ms opacity blink toggles when the caret has NOT moved at all!
     const posKey = `${Math.round(r.left)}:${Math.round(r.top)}:${Math.round(r.height)}`;
     if (posKey === lastObservedCaretPosKey) return;
     lastObservedCaretPosKey = posKey;
-    scheduleRender();
+    // During active typing, wait ~48ms so Google Docs' fillText snapshot arrives first — prevents 1-frame jump!
+    if (Date.now() - state.lastKeystrokeTs < 95) {
+      scheduleCursorMoveRender(48);
+    } else {
+      scheduleRender();
+    }
   }
   function bindCaretObserver() {
     const caretEl = document.querySelector('#kix-current-user-cursor-caret.kix-cursor-caret') || document.querySelector('.kix-cursor-caret');
@@ -4977,11 +5188,11 @@
     }
   }
   bindCaretObserver();
-  setInterval(bindCaretObserver, 1000);
+  setInterval(bindCaretObserver, 2500);
 
   window.addEventListener('resize', () => {
     lastRenderedLayoutSig = '';
-    scheduleRender();
+    if (!state.isHidden) scheduleRender();
   });
   let scrollSettleTimer = null;
   function onEditorScroll() {
@@ -5020,7 +5231,7 @@
     }
   }
   bindEditorScroll();
-  setInterval(bindEditorScroll, 1000);
+  setInterval(bindEditorScroll, 2500);
 
   let lastSnapshotSeq = -1;
   function handleCanvasSnapshot(data) {
@@ -5038,15 +5249,29 @@
       canvasCount: data.canvasCount ?? data.diag?.canvases,
       errors: data.errors ?? data.diag?.errors
     };
-    state.pages = data.pages || [];
-    invalidateStreamCache();
+
+    // Merge incremental unchanged pages with existing lines
+    const prevByUid = new Map();
+    for (const p of state.pages) prevByUid.set(p.uid, p);
+    const incoming = data.pages || [];
+    state.pages = incoming.map(p => {
+      if (p && p.unchanged) {
+        const prev = prevByUid.get(p.uid);
+        return prev ? { ...p, unchanged: false, lines: prev.lines } : { ...p, unchanged: false, lines: [] };
+      }
+      return p;
+    });
+
     if (data.modelText && !state.modelText) {
       state.modelText = data.modelText;
-      rebuildFullBlueprint();
-    } else if (!state.fullBlueprint) {
+      if (!state.isHidden) rebuildFullBlueprint();
+    } else if (!state.fullBlueprint && !state.isHidden) {
       rebuildFullBlueprint();
     }
-    scheduleRender();
+    // Zero main-thread work while hidden OR while dragging a blue text selection!
+    if (!state.isHidden && !state.isMouseDown) {
+      scheduleRender();
+    }
   }
 
   document.addEventListener('docmatica:snapshot', (ev) => {
@@ -5067,14 +5292,8 @@
       chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg) return;
         if (msg.type === 'DOCMATICA_TOGGLE') {
-          if (state.isHidden) {
-            setHidden(false);
-            sendResponse({ visible: true });
-          } else {
-            const next = state.viewMode === 'real' ? 'live' : 'real';
-            setViewMode(next);
-            sendResponse({ visible: next !== 'real' });
-          }
+          setHidden(!state.isHidden);
+          sendResponse({ visible: !state.isHidden });
         } else if (msg.type === 'DOCMATICA_LOAD_PRESET') {
           const preset = Defaults?.presets?.[0];
           if (preset) {
@@ -5103,9 +5322,8 @@
 
   (async function boot() {
     bindToolsMenuObserver();
-    const [savedBp, savedHidden, savedPace, savedSemantic] = await Promise.all([
+    const [savedBp, savedPace, savedSemantic] = await Promise.all([
       Storage.get(STORAGE_KEY_BP),
-      Storage.get(STORAGE_KEY_HIDDEN),
       Storage.get(STORAGE_KEY_PACE),
       Storage.get(STORAGE_KEY_SEMANTIC)
     ]);
@@ -5118,21 +5336,16 @@
     } else {
       updateCadenceIndicator();
     }
-    if (savedHidden === true) {
-      setHidden(true, false);
-    }
-    rebuildFullBlueprint();
-    renderCurrentMode();
+    // Always start hidden/off on doc page loads — open via Google Docs Tools -> Diagram!
+    setHidden(true);
 
     const hasLiveLines = () => state.pages.some(p => p.lines && p.lines.length > 0);
     requestCanvasSnapshot();
     if (!state.hookAlive) {
       ensureMainHookInjected();
     }
-    setTimeout(requestCanvasSnapshot, 350);
-    setTimeout(requestCanvasSnapshot, 1000);
+    setTimeout(requestCanvasSnapshot, 450);
 
-    // Keep polling until the first non-empty canvas snapshot arrives (covers slow/large Google Docs loads)
     let pollTicks = 0;
     const bootPoll = setInterval(() => {
       pollTicks++;
@@ -5145,9 +5358,9 @@
       } else {
         requestCanvasSnapshot();
       }
-    }, 650);
-    setTimeout(() => clearInterval(bootPoll), 30000);
-    window.addEventListener('focus', () => { if (!hasLiveLines()) requestCanvasSnapshot(); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && !hasLiveLines()) requestCanvasSnapshot(); });
+    }, 800);
+    setTimeout(() => clearInterval(bootPoll), 25000);
+    window.addEventListener('focus', () => { if (!state.isHidden && !hasLiveLines()) requestCanvasSnapshot(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.isHidden && !hasLiveLines()) requestCanvasSnapshot(); });
   })();
 })();

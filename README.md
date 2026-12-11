@@ -13,33 +13,26 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 ## ✨ Features
 
 - **Real In-Canvas Reflow Expansion (Hover & Live Typing):**
-  - **Hover over any replace (`›`), insert/suffix (`+`), or missing-paragraph gap** — or place your blinking cursor to type — and the target text **expands directly inside Google Docs’ canvas**, smoothly pushing following words onto wrapped lines (preserving native Google Docs italics, bold, kerning, and comment highlights via Retina canvas blitting) and shifting lower paragraphs, badges, and edit markers in 60fps lockstep.
-  - **Click-safe by design:** expansions always open *after* the hovered anchor and collapse immediately on `mousedown` or drag-selection so clicks always land on real Google Docs coordinates.
-- **Traffic-Light Edit Grammar & Compound Decomposition:**
-  - **Pure deletes** show **red** strikethrough (with a subtle hover `Delete` pill).
-  - **Replacements** show **orange** highlight + orange strikethrough + dotted orange underline + orange `›` pip (and warm orange in-canvas replacement previews, with a transparent corridor so your blinking cursor is never hidden).
-  - **Additions** show **green** `+` ticks for phrases & missing paragraphs, and direct inline **green** `-` / `,` glyphs for missing hyphens (`thought provoking` → `thought-provoking`) and trailing punctuation (`imagery` → `imagery,`).
-  - **Already-matched paragraphs stay completely clean** — progress badges (`%`, `0%`, `− Del`) only appear on paragraphs that still have edits.
+  - **Hover over any replace (`›`), insert/suffix (`+`), character diff, or missing-paragraph gap** — or place your blinking cursor to type — and the target text **expands directly inside Google Docs’ canvas**, smoothly pushing following words onto wrapped lines (preserving native Google Docs italics, bold, kerning, and comment highlights via `multiply`-composited Retina canvas blitting with zero glyph clipping) and shifting lower paragraphs and markers in 60fps lockstep.
+  - **Click-safe by design:** expansions collapse immediately on `mousedown` or drag-selection so clicks always land on real Google Docs coordinates.
+- **Traffic-Light Edit Grammar, Character-Level Diffs & Additive Prefixes:**
+  - **Pure deletes** show **red** strikethrough.
+  - **Replacements** show **orange** highlight + orange strikethrough + dotted orange underline + orange `›` pip (with a transparent cursor corridor so your blinking caret is never hidden).
+  - **Character-level tiny edits** (`realtor's` → `creator's`, `Ringleblum` → `Ringelblum`, `tench` → `trench`) show surgical **green** added letters and **red** deleted letters directly on the word instead of striking through the whole word.
+  - **Additive prefixes & suffixes** (`Ullm` → `Ullman,`, `pie` → `piece`, `imagery` → `imagery,`) show only the missing tail in **green** without striking through your typed prefix.
+  - **Additions** show **green** `+` ticks for phrases & missing paragraphs (whitespace-aware at both before-space and after-space caret positions), and direct inline **green** `-` / `,` glyphs for missing hyphens and trailing punctuation.
 - **Semantic Leniency (`Flex` / `Alt+L`):**
-  - Toggle **Flex** in the toolbar to allow natural local synonyms (e.g. `fields` ≈ `dimensions`, `shows` ≈ `demonstrates`, `however` ≈ `yet`) without red/orange flagging; toggle off anytime for strict word-for-word matching.
-- **Reflective Pacing & Thinking Beats (`Pace` / `Alt+P`):**
-  - **Clause-by-clause reveal + inline thinking ring:** Unfolds one natural phrase or clause (~4–8 words) at a time with a subtle `···` horizon cue, then displays a quiet inline circular countdown ring (`Think · 4s` / `Pause · 5s`, varied Natural cadence) beside your cursor between phrases and sentences (click the ring or press `Alt+Space` anytime to continue early).
-  - **Paragraph reread checkpoint:** After completing a paragraph, surfaces a calm top-center review pill (`Reread Para N · check flow · 11s · Skip`) so you can skim and check flow before advancing.
-  - **Toolbar cadence dot:** A subtle breathing dot inside the `Pace` toggle softly reflects resting/thinking (graphite), steady drafting (green), active thinking beat (blue), or a long uninterrupted burst (amber). Toggle `Pace` on/off anytime per document.
-- **Zero-Regex Stream-DP Diff Engine (`v3.2`):**
-  - Aligns all visible canvas word boxes across mounted pages directly against the flattened blueprint token stream in a single typed-array weighted affine-gap DP pass (`< 4ms`)—no brittle paragraph-splitting regexes, seamless cross-page paragraph flow, geometric header/footer chrome filtering, content-word weighting over stopwords, typo/plural pairing, cross-line URL/hyphen reconciliation, and automatic missing-paragraph gap markers with char-1 typing on blank lines.
-- **Scroll-Anchored at 120Hz & Multi-Account Ready:**
-  - Overlays mount inside `.kix-appview-editor` (`#docmatica-scroll-host`) so fast scrolling tracks on the GPU compositor thread with zero drift.
-  - Full support for both `/document/d/...` and multi-account `/document/u/<n>/d/...` URLs (including per-doc blueprint storage and popup controls) with triple-fallback MAIN-world hook injection (`world: "MAIN"` + `content/hook-loader.js` + `background.js` `chrome.scripting` fallback).
-- **Three Instant View Modes (`Alt+V`) + One-Click Dismiss (`×` / `Tools → Diagram`):**
-  - **Edit** — Pixel-locked tracing & in-canvas reflow overlay directly over your real Google Doc.
-  - **Preview** — Clean 100% opaque paper view showing matched words in solid black ink and remaining edits in shaded graphite, synced live as you type.
-  - **Off** — Hides the overlay cleanly in one keypress.
-  - **Dismiss to Tools Menu (`×`)** — Click `×` on the floating toolbar to hide both the toolbar and overlay completely (persisted per document); reopen anytime from Google Docs’ **Tools → Diagram** menu item right under **Linked objects**.
-- **Smart Navigation & Feedback:**
-  - **`Next` (`Alt+N`)** jumps straight to the next unfinished edit and pulses a hairline focus frame around it.
-  - **Smart Move Detection (`Moves`)** detects relocated paragraphs so you can cut-and-paste instead of retyping.
-  - **Live `%` progress meter** + clickable per-paragraph copy badges + quiet `✓` completion pulse.
+  - Toggle **Flex** in the toolbar to allow natural local synonyms across 240+ academic & everyday groups (e.g. `beneficial` ≈ `better`, `fields` ≈ `dimensions`, `shows` ≈ `demonstrates`, `however` ≈ `yet`) while **strictly preserving punctuation, capitalization, and singular/plural grammar**.
+- **Revision-First Reflective Pacing (`Pace` / `Alt+P`):**
+  - Slower, calmer revision cadence (5.5–9.5s between clauses/edits, 9.5–13s between sentences, 15–22s paragraph reread checkpoint) with a **clockwise-filling circular countdown ring** both beside your cursor and inside the toolbar `Pace` button (click the ring or press `Alt+Space` anytime to unlock early).
+- **Session Activity Logs (`Logs` + `Copy`):**
+  - Toggle **Logs** in the toolbar to record timestamped caret positions, typed/deleted text, marker hovers, active diff ops, Pace events, and perf timings, then click **Copy** for a compact agent-ready log.
+- **Ultra-Fast Anchor-Split Stream-DP & Canvas-Rendered Marks (`v3.4`):**
+  - Anchor-split weighted affine-gap DP (~1–5ms on 1,500+ word essays, 15x–50x faster), incremental canvas snapshots with selection-drag suppression, and per-page Retina `<canvas>` mark rendering (zero 250-node DOM teardown on typing or hover).
+- **Hidden by Default on Load + Two View Modes (`Alt+V`):**
+  - Starts **hidden/off by default** on Google Docs page load (zero overhead); open anytime from Google Docs’ **Tools → Diagram** menu item right under **Linked objects**, and dismiss anytime with `×`.
+  - **Edit** (`Alt+V`) — Pixel-locked tracing & in-canvas reflow overlay directly over your real Google Doc.
+  - **Preview** (`Alt+V`) — Clean 100% opaque paper view showing matched words in solid black ink and remaining edits in shaded graphite, synced live as you type.
 
 ---
 
@@ -67,8 +60,7 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Alt + V` | Cycle **Edit** → **Preview** → **Off** |
-| `Alt + N` | Jump to the next unfinished edit |
+| `Alt + V` | Toggle **Edit** / **Preview** |
 | `Alt + P` | Toggle **Reflective Pacing** on / off |
 | `Alt + L` | Toggle **Semantic Leniency (`Flex`)** on / off |
 | `Alt + Space` | Skip an active thinking pause or reread beat early |
