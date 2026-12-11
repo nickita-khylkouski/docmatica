@@ -141,6 +141,30 @@
   }
 
   /**
+   * Classify an additive LEFT-side prefix edit:
+   *  - Compound hyphen prefix ("occupied" -> "German-occupied" => green "German-" before "occupied")
+   *  - Leading punctuation ("Where" -> "\"Where" => green "\"" before "Where")
+   *  - Any clean left-prefix addition where the existing word (>= 4 chars) is preserved intact at the end.
+   */
+  function classifyPrefixEdit(canvasWord, insertWords) {
+    if (!canvasWord || !insertWords || !insertWords.length) return null;
+    const t = normStrict(canvasWord.text);
+    const lastIdx = insertWords.length - 1;
+    const eLast = normStrict(insertWords[lastIdx]);
+    if (!t || !eLast || eLast.length <= t.length || !eLast.endsWith(t)) return null;
+    const prefix = eLast.slice(0, eLast.length - t.length);
+    if (!prefix) return null;
+    const isLeadPunct = /^["'\u201C\u2018(\[]+$/.test(prefix);
+    const isHyphenPrefix = prefix.endsWith('-') && t.length >= 3;
+    const isCleanPrefix = t.length >= 4 && !TINY_STOP.has(t.toLowerCase());
+    if (!isLeadPunct && !isHyphenPrefix && !isCleanPrefix) return null;
+    return {
+      prefixText: prefix,
+      leadingWords: insertWords.slice(0, lastIdx)
+    };
+  }
+
+  /**
    * Compute minimal character-level diff for close single-word edits
    * (e.g. "realtor's" -> "creator's" => ins "c" at 0 + del "l" at 3..4;
    *       "Ringleblum" -> "Ringelblum"; "tench" -> "trench"; "fasts" -> "facts").
@@ -1514,6 +1538,13 @@
             break;
           }
 
+          // 3b. Clean additive LEFT-side prefix edit (e.g. "occupied" -> "German-occupied" => green "German-")
+          const pfx = classifyPrefixEdit(words[startIdx + a], [tRaw]);
+          if (pfx && pfx.leadingWords.length === 0) {
+            best = { kind: 'prefix', cStart: a, cEnd: a, tIdx: b, prefixText: pfx.prefixText };
+            break;
+          }
+
           // 4. Surgical char-level word edit (e.g. "realtor's" -> "creator's")
           const cd = classifyCharDiff(words[startIdx + a], tRaw);
           if (cd) {
@@ -1667,6 +1698,19 @@
           noLeadingSpace: true,
           slot: startIdx + an.cStart + 1
         });
+      } else if (an.kind === 'prefix') {
+        out.push({
+          type: 'prefix',
+          wordStart: startIdx + an.cStart,
+          wordEnd: startIdx + an.cStart,
+          deleteText: '',
+          insertTokens: [tTok],
+          insertWords: [an.prefixText],
+          fullTargetWords: [tRaw],
+          noLeadingSpace: false,
+          noTrailingSpace: true,
+          slot: startIdx + an.cStart
+        });
       } else if (an.kind === 'chardiff') {
         out.push({
           type: 'chardiff',
@@ -1722,7 +1766,10 @@
         const suffixInfo = (i === j && insWords.length > 0 && !crossesPara)
           ? classifySuffixEdit(words[i], insWords)
           : null;
-        const charDiffInfo = (!suffixInfo && i === j && insWords.length === 1 && !crossesPara)
+        const prefixInfo = (!suffixInfo && i === j && insWords.length > 0 && !crossesPara)
+          ? classifyPrefixEdit(words[i], insWords)
+          : null;
+        const charDiffInfo = (!suffixInfo && !prefixInfo && i === j && insWords.length === 1 && !crossesPara)
           ? classifyCharDiff(words[i], insWords[0])
           : null;
 
@@ -1737,6 +1784,19 @@
             fullTargetWords: insWords,
             noLeadingSpace: true,
             slot: i + 1
+          });
+        } else if (prefixInfo) {
+          spans.push({
+            type: 'prefix',
+            wordStart: i,
+            wordEnd: i,
+            deleteText: '',
+            insertTokens: [...insToks],
+            insertWords: [...prefixInfo.leadingWords, prefixInfo.prefixText],
+            fullTargetWords: insWords,
+            noLeadingSpace: false,
+            noTrailingSpace: true,
+            slot: i
           });
         } else if (charDiffInfo) {
           spans.push({

@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.5.3';
+  const VERSION = '3.5.4';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -3403,6 +3403,16 @@
               pushInsertsAt(wi + 1);
               continue;
             }
+            if (sp.type === 'prefix') {
+              const pfxWords = sp.insertWords || [];
+              for (let k = 0; k < pfxWords.length; k++) {
+                toks.push({ kind: 'ins', text: pfxWords[k], font: k === pfxWords.length - 1 ? wFont : domFont, noSpace: false });
+              }
+              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: true });
+              idxPos++;
+              pushInsertsAt(wi + 1);
+              continue;
+            }
             if (sp.type === 'suffix') {
               toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
               const sfx0 = sp.insertWords[0] || '';
@@ -3879,6 +3889,25 @@
                 insertStartX: endW.x + endW.w,
                 expandedText: previewWords.join(' '),
                 noLeadingSpace: false,
+                highlightFirstWord: false
+              };
+            }
+          } else if (sp.type === 'prefix' && sp.insertWords.length > 0) {
+            const w = words[sp.wordStart];
+            if (w) {
+              expansionReq = {
+                key,
+                source: 'hover',
+                kind: 'insert',
+                paraIdx: editParaIdx,
+                page: w.fl.page,
+                canvasEl: w.fl.canvasEl,
+                pageRect: w.fl.rect,
+                anchorWordIdx: sp.wordStart - 1,
+                insertLine: w.fl,
+                insertStartX: w.x,
+                expandedText: sp.insertWords.join(' '),
+                noLeadingSpace: true,
                 highlightFirstWord: false
               };
             }
@@ -4401,7 +4430,7 @@
             });
           });
         }
-      } else if (sp.type === 'insert' || sp.type === 'suffix' || sp.type === 'join') {
+      } else if (sp.type === 'insert' || sp.type === 'suffix' || sp.type === 'prefix' || sp.type === 'join') {
         const slot = sp.slot;
         if (sp.type === 'insert' && missingGapSlots.has(slot)) {
           const prevTargetIdx = slot > 0 ? wordTargetIdx[slot - 1] : -1;
@@ -4418,7 +4447,28 @@
         let inlineBoxW = 0;
         let inlineBaseY = 0;
 
-        if (sp.type === 'join' && words[sp.wordStart] && words[sp.wordEnd]) {
+        if (sp.type === 'prefix' && words[sp.wordStart]) {
+          // LEFT-side additive prefix (e.g. green "German-" right before "occupied")
+          anchorWord = words[sp.wordStart];
+          anchorFl = anchorWord.fl;
+          const fz = anchorWord.fontSize || anchorFl.line.fontSize || 15;
+          inlineBaseY = anchorWord.baseY || anchorFl.line.baseY;
+          localCx = anchorWord.x - 1.5;
+          localCTop = inlineBaseY - Math.round(fz * 0.92);
+          cH = Math.max(15, Math.round(fz * 1.18));
+          const pfxStr = sp.insertWords.length === 1 ? sp.insertWords[0] : '';
+          if (pfxStr && /^["'\u201C\u2018(\[]+$/.test(pfxStr)) {
+            const fam = anchorWord.font ? anchorWord.font.replace(/^[\d.]+px\s*/, '') : 'Arial';
+            const pFont = `600 ${Math.max(11, Math.round(fz))}px ${fam}`;
+            inlineBoxW = Math.max(4.5, measureTextCached(pFont, pfxStr) + 1.5);
+            localCx = anchorWord.x - inlineBoxW + 0.5;
+            localCTop = inlineBaseY - Math.round(fz * 0.78);
+            cH = Math.round(fz * 1.04);
+            inlineCharText = pfxStr;
+            inlineStyle = 'inline';
+          }
+          renderedSlotMarkers.add(slot);
+        } else if (sp.type === 'join' && words[sp.wordStart] && words[sp.wordEnd]) {
           const lw = words[sp.wordStart];
           const rw = words[sp.wordEnd];
           anchorWord = lw;
@@ -5056,6 +5106,45 @@
     const pageRect = hitLine.rect;
 
     if (ghost.hasWrongImmediatelyAhead) {
+      // Check LEFT-side additive prefix first (e.g. cursor at "|occupied" -> expand green/gray "German-" to the left!)
+      const touchingPrefixSpan = (stream.spans || []).find(
+        sp => sp.type === 'prefix' && !isSpanIgnored(sp, words) && sp.insertWords.length > 0 && cursorSlot === sp.wordStart
+      );
+      if (touchingPrefixSpan && words[touchingPrefixSpan.wordStart]) {
+        const w = words[touchingPrefixSpan.wordStart];
+        const pfxText = touchingPrefixSpan.insertWords.join(' ');
+        const repPara = touchingPrefixSpan.insertTokens?.[0]?.paraIdx ?? ghost.ghostParaIdx;
+        return {
+          mode: 'inline',
+          paraIdx: repPara,
+          rawLen: pfxText.length,
+          ghostTokens: touchingPrefixSpan.insertTokens || [],
+          prefixTrim: 0,
+          needsLeadingSpace: false,
+          caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
+          skipWordIdx: -1,
+          activeTypingWordIdx: -1,
+          debugInfo,
+          expansionReq: {
+            key: `cursor-pfx:${touchingPrefixSpan.wordStart}`,
+            source: 'cursor',
+            kind: 'cursor',
+            paraIdx: repPara,
+            page: w.fl.page,
+            canvasEl: w.fl.canvasEl,
+            pageRect: w.fl.rect,
+            anchorWordIdx: touchingPrefixSpan.wordStart - 1,
+            insertLine: w.fl,
+            insertStartX: w.x,
+            expandedText: pfxText,
+            noLeadingSpace: true,
+            highlightFirstWord: true,
+            caretLocalX: cRect.left - w.fl.rect.left,
+            caretLocalTop: cRect.top - w.fl.rect.top,
+            caretLocalH: cRect.height
+          }
+        };
+      }
       const touchingReplaceSpan = (stream.spans || []).find(
         sp => sp.type === 'replace' && !isSpanIgnored(sp, words) && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
       );
