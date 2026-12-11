@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.3';
+  const VERSION = '3.6.4';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -1702,19 +1702,22 @@
   function computePauseDurationMs(boundaryKind, cadenceState) {
     let base, jitter;
     if (boundaryKind === 'sentence') {
-      base = 9500;
-      jitter = 3500; // ~9.5-13.0s thoughtful revision breath between sentences
+      base = 11000;
+      jitter = 4000; // ~11-15s thoughtful revision breath between sentences
+    } else if (boundaryKind === 'slowdown') {
+      base = 8000;
+      jitter = 3000; // ~8-11s slow-down breath when rushing through revisions
     } else if (boundaryKind === 'revision') {
-      base = 5500;
-      jitter = 2500; // ~5.5-8.0s calm revision beat between edits
+      base = 7000;
+      jitter = 2500; // ~7-9.5s calm revision beat between edits
     } else if (boundaryKind === 'clause') {
-      base = 6500;
-      jitter = 2500; // ~6.5-9.0s at commas/clauses
+      base = 7500;
+      jitter = 3000; // ~7.5-10.5s at commas/clauses
     } else {
-      base = 5500;
-      jitter = 2200; // ~5.5-7.7s between phrases
+      base = 6500;
+      jitter = 2500; // ~6.5-9.0s between phrases
     }
-    if (cadenceState === 'fast') base += 1200;
+    if (cadenceState === 'fast') base += 2000;
     return Math.round(base + Math.random() * jitter);
   }
 
@@ -1860,8 +1863,8 @@
     const dur = computePauseDurationMs(boundaryKind, p.cadenceState);
     p.pauseDurationMs = dur;
     p.pauseUntilTs = Date.now() + dur;
-    p.pauseKind = boundaryKind === 'sentence' ? 'sentence' : boundaryKind === 'revision' ? 'revision' : 'clause';
-    p.pauseLabel = boundaryKind === 'sentence' ? 'Pause' : 'Next';
+    p.pauseKind = boundaryKind === 'sentence' ? 'sentence' : boundaryKind === 'slowdown' ? 'slowdown' : boundaryKind === 'revision' ? 'revision' : 'clause';
+    p.pauseLabel = boundaryKind === 'slowdown' ? 'Slow down' : boundaryKind === 'sentence' ? 'Pause' : 'Breathe';
     p.pauseFromTokenIdx = fromTokenIdx;
     p.revisedSincePause = 0;
     logEvent('pace', `pause_start kind=${p.pauseKind} dur=${dur}ms fromTok=${fromTokenIdx}`);
@@ -2005,9 +2008,15 @@
         : 15;
       const charsPerSec = p.keystrokeTimes.length / windowSpanSec;
       const approxWpm = (charsPerSec * 60) / 5;
-      if (burstMs >= 22000 || (burstMs >= 12000 && approxWpm >= 105)) {
+      if (burstMs >= 11000 || (burstMs >= 6500 && approxWpm >= 62)) {
         nextState = 'fast';
-        title = 'Long uninterrupted burst — take a brief thinking pause (Alt+P to toggle)';
+        title = 'Moving fast — slow down and review your revision (Alt+P to toggle)';
+        // Actively nudge user to slow down during brisk revision bursts
+        if ((burstMs >= 13000 || (burstMs >= 7500 && approxWpm >= 72)) && p.pauseUntilTs <= now && p.rereadUntilTs <= now) {
+          p.burstStartTs = now;
+          startClausePause('slowdown', -1);
+          showToast('Slow down — take a breath on this revision', 2200);
+        }
       } else {
         nextState = 'steady';
         title = 'Reflective pacing ON — steady drafting rhythm (Alt+P)';
@@ -2071,9 +2080,9 @@
     const matched = stream.alignment.stats ? stream.alignment.stats.matched : 0;
     if (p.prevMatchedTotal >= 0 && matched > p.prevMatchedTotal && p.lastTypingTs > 0 && now - p.lastTypingTs < 12000) {
       p.revisedSincePause += (matched - p.prevMatchedTotal);
-      // Revision-first trigger: after revising >= 3 words in a short burst and not already paused,
-      // arm a calm revision thinking beat so the user actually hits Pace while revising!
-      if (p.revisedSincePause >= 3 && p.pauseUntilTs <= now && p.rereadUntilTs <= now) {
+      // Sensitive revision-first trigger: after revising >= 2 words in a burst and not already paused,
+      // arm a calm revision thinking beat so hard revision work stays deliberate!
+      if (p.revisedSincePause >= 2 && p.pauseUntilTs <= now && p.rereadUntilTs <= now) {
         startClausePause('revision', -1);
       }
     }
@@ -5273,6 +5282,17 @@
         activeTypingWordIdx: -1,
         debugInfo
       };
+    }
+
+    // If every span touching this cursor slot is ignored by the user, NEVER show ghost/replace text here!
+    const spansAtSlot = (stream.spans || []).filter(
+      sp =>
+        sp.slot === cursorSlot ||
+        (sp.wordStart >= 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1) ||
+        (ghost.replaceEndWordIdx >= 0 && sp.wordStart >= 0 && ghost.replaceEndWordIdx >= sp.wordStart && ghost.replaceEndWordIdx <= sp.wordEnd)
+    );
+    if (spansAtSlot.length > 0 && spansAtSlot.every(sp => isSpanIgnored(sp, words))) {
+      return null;
     }
 
     const pageRect = hitLine.rect;
