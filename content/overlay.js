@@ -27,11 +27,12 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.4.0';
+  const VERSION = '3.4.2';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
   const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
+  const STORAGE_KEY_IGNORED = `docmatica_ignored_${DOC_ID}`;
 
   const Storage = {
     async get(key) {
@@ -71,12 +72,16 @@
     lastDiag: null,
     fullBlueprint: null,
     liveParaOverrides: new Map(),
+    ignoredSigs: new Set(), // user-ignored schematic edits (content-addressed, persists per doc)
     hoverTargets: [],       // passive hover hitboxes in active-layer coords
     lastGhost: null,        // { paraIdx, rawLen } for completion ✓ pulse
     lastMouse: { x: -9999, y: -9999 },
     isMouseDown: false,
     activeHoverKey: null,
     activeHoverKind: null,
+    hoverAnchorBox: null,
+    hoverPendingKey: null,
+    hoverEnterTimer: null,
     hoverLeaveTimer: null,
     lastKeystrokeTs: 0,
     animKey: null,
@@ -618,6 +623,29 @@
       background: var(--dm-paper-subtle);
       border-color: var(--dm-rule-light);
       color: #000000;
+    }
+    .dm-ignore-btn {
+      position: absolute;
+      pointer-events: auto;
+      z-index: 30;
+      background: #ffffff;
+      color: #111111;
+      border: 1px solid #d6d6d2;
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.25;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.09);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    .dm-ignore-btn:hover {
+      background: #111111;
+      color: #ffffff;
+      border-color: #111111;
     }
     .dm-pill-btn.active {
       background: #000000;
@@ -1212,13 +1240,80 @@
     setTimeout(() => el.remove(), 950);
   }
 
-  function hasActiveTextSelection() {
+  function getSelectionRects() {
+    const out = [];
     const overlays = document.querySelectorAll('.kix-selection-overlay');
     for (const el of overlays) {
       const r = el.getBoundingClientRect();
-      if (r.width > 2 && r.height > 2) return true;
+      if (r.width > 2 && r.height > 2) out.push(r);
     }
-    return false;
+    return out;
+  }
+
+  function hasActiveTextSelection() {
+    return getSelectionRects().length > 0;
+  }
+
+  function makeIgnoreSig(sp, words) {
+    if (!sp) return '';
+    const del = sp.deleteText
+      ? sp.deleteText.trim()
+      : (sp.wordStart >= 0 && words[sp.wordStart] ? words[sp.wordStart].text : '');
+    const ins = (sp.insertWords || []).slice(0, 6).join(' ');
+    const prevIdx = sp.wordStart >= 0 ? sp.wordStart - 1 : sp.slot - 1;
+    const nextIdx = sp.wordEnd >= 0 ? sp.wordEnd + 1 : sp.slot;
+    const prevW = prevIdx >= 0 && words[prevIdx] ? words[prevIdx].strict : '';
+    const nextW = nextIdx >= 0 && nextIdx < words.length && words[nextIdx] ? words[nextIdx].strict : '';
+    return `${sp.type}|${del}|${ins}|${prevW}|${nextW}`;
+  }
+
+  function isSpanIgnored(sp, words) {
+    if (!state.ignoredSigs || state.ignoredSigs.size === 0) return false;
+    return state.ignoredSigs.has(makeIgnoreSig(sp, words));
+  }
+
+  function rectsIntersect(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) {
+    return ax1 < bx2 && ax2 > bx1 && ay1 < by2 && ay2 > by1;
+  }
+
+  function findSpansInSelection(activeSpans, words, selRects) {
+    if (!activeSpans.length || !selRects.length) return [];
+    const hits = [];
+    for (const sp of activeSpans) {
+      let matched = false;
+      if (sp.wordStart >= 0) {
+        const end = Math.min(words.length - 1, sp.wordEnd >= 0 ? sp.wordEnd : sp.wordStart);
+        for (let wi = sp.wordStart; wi <= end && !matched; wi++) {
+          const w = words[wi];
+          if (!w || !w.fl || !w.fl.rect) continue;
+          const x1 = w.fl.rect.left + w.x;
+          const y1 = w.fl.rect.top + w.y;
+          const x2 = x1 + w.w;
+          const y2 = y1 + w.h;
+          for (const sr of selRects) {
+            if (rectsIntersect(x1, y1, x2, y2, sr.left, sr.top, sr.right, sr.bottom)) {
+              matched = true;
+              break;
+            }
+          }
+        }
+      } else if (sp.type === 'insert') {
+        const aw = (sp.slot > 0 && words[sp.slot - 1]) || words[sp.slot] || null;
+        if (aw && aw.fl && aw.fl.rect) {
+          const anchorX = sp.slot > 0 && words[sp.slot - 1] ? (aw.fl.rect.left + aw.x + aw.w) : (aw.fl.rect.left + aw.x);
+          const y1 = aw.fl.rect.top + aw.y;
+          const y2 = y1 + aw.h;
+          for (const sr of selRects) {
+            if (rectsIntersect(anchorX - 8, y1, anchorX + 8, y2, sr.left, sr.top, sr.right, sr.bottom)) {
+              matched = true;
+              break;
+            }
+          }
+        }
+      }
+      if (matched) hits.push(sp);
+    }
+    return hits;
   }
 
   function extractModelChunkFallback() {
@@ -3218,10 +3313,11 @@
       bodyLeftX,
       targetTokens,
       alignment,
-      spans,
+      spans: rawSpans,
       paraStatuses,
       missingGaps
     } = stream;
+    const spans = (rawSpans || []).filter(sp => !isSpanIgnored(sp, words));
     const { wordStates, wordTargetIdx } = alignment;
 
     const firstPageRect = validPages[0]?.rect;
@@ -4073,6 +4169,54 @@
       liveChildren.push(canvas);
     }
 
+    // 3d. Selection Ignore button in left margin (where % tags used to be) when selected text has active edits!
+    const selRects = getSelectionRects();
+    if (selRects.length > 0 && spans.length > 0) {
+      const selSpans = findSpansInSelection(spans, words, selRects);
+      if (selSpans.length > 0) {
+        const firstSel = selRects[0];
+        let selPageRect = validPages[0]?.rect;
+        for (const vp of validPages) {
+          if (firstSel.top >= vp.rect.top - 20 && firstSel.top <= vp.rect.bottom + 20) {
+            selPageRect = vp.rect;
+            break;
+          }
+        }
+        if (selPageRect) {
+          const btn = document.createElement('button');
+          btn.className = 'dm-ignore-btn';
+          btn.type = 'button';
+          btn.textContent = selSpans.length > 1 ? `Ignore (${selSpans.length})` : 'Ignore';
+          btn.title = 'Ignore all highlighted schematic changes in your selection';
+          btn.style.left = `${toX(selPageRect.left + 12)}px`;
+          btn.style.top = `${toY(Math.max(selPageRect.top + 8, firstSel.top - 2))}px`;
+          btn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          });
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            let added = 0;
+            for (const sp of selSpans) {
+              const sig = makeIgnoreSig(sp, words);
+              if (sig && !state.ignoredSigs.has(sig)) {
+                state.ignoredSigs.add(sig);
+                added++;
+              }
+            }
+            if (added > 0) {
+              Storage.set(STORAGE_KEY_IGNORED, [...state.ignoredSigs]);
+              logEvent('toolbar', `ignore_selection count=${added} totalIgnored=${state.ignoredSigs.size}`);
+              showToast(`Ignored ${added} change${added > 1 ? 's' : ''} ✓`);
+              renderLiveEdit();
+            }
+          });
+          liveChildren.push(btn);
+        }
+      }
+    }
+
     // Atomic DOM update with only ~2-4 canvas nodes total (instead of 250+ DOM divs!)
     activeLiveLayer.replaceChildren(...liveChildren);
     if (anchor) {
@@ -4395,7 +4539,7 @@
 
     if (ghost.hasWrongImmediatelyAhead) {
       const touchingReplaceSpan = (stream.spans || []).find(
-        sp => (sp.type === 'replace' || sp.type === 'chardiff') && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
+        sp => sp.type === 'replace' && !isSpanIgnored(sp, words) && sp.insertWords.length > 0 && cursorSlot >= sp.wordStart && cursorSlot <= sp.wordEnd + 1
       );
       if (touchingReplaceSpan && words[touchingReplaceSpan.wordEnd]) {
         const endW = words[touchingReplaceSpan.wordEnd];
@@ -5144,6 +5288,8 @@
       if (!txt) return;
       state.targetText = txt;
       state.didAutoRepaint = false;
+      state.ignoredSigs.clear();
+      await Storage.set(STORAGE_KEY_IGNORED, []);
       await Storage.set(STORAGE_KEY_BP, txt);
       $modalRoot.innerHTML = '';
       rebuildFullBlueprint();
@@ -5311,6 +5457,15 @@
     state.isMouseDown = false;
     if (!state.isHidden) setTimeout(scheduleRender, 20);
   }, true);
+  let selChangeTimer = null;
+  document.addEventListener('selectionchange', () => {
+    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown) return;
+    if (selChangeTimer) clearTimeout(selChangeTimer);
+    selChangeTimer = setTimeout(() => {
+      selChangeTimer = null;
+      if (!state.isHidden && !state.isMouseDown) scheduleRender();
+    }, 45);
+  });
 
   let cursorRaf = null;
   let cursorOnlyTimer = null;
@@ -5480,6 +5635,8 @@
           if (preset) {
             state.targetText = preset.text;
             state.didAutoRepaint = false;
+            state.ignoredSigs.clear();
+            Storage.set(STORAGE_KEY_IGNORED, []);
             Storage.set(STORAGE_KEY_BP, preset.text);
             rebuildFullBlueprint();
             if (state.isHidden) setHidden(false);
@@ -5490,6 +5647,8 @@
         } else if (msg.type === 'DOCMATICA_SET_BLUEPRINT' && msg.text) {
           state.targetText = msg.text;
           state.didAutoRepaint = false;
+          state.ignoredSigs.clear();
+          Storage.set(STORAGE_KEY_IGNORED, []);
           Storage.set(STORAGE_KEY_BP, msg.text);
           rebuildFullBlueprint();
           if (state.isHidden) setHidden(false);
@@ -5503,12 +5662,14 @@
 
   (async function boot() {
     bindToolsMenuObserver();
-    const [savedBp, savedPace, savedSemantic] = await Promise.all([
+    const [savedBp, savedPace, savedSemantic, savedIgnored] = await Promise.all([
       Storage.get(STORAGE_KEY_BP),
       Storage.get(STORAGE_KEY_PACE),
-      Storage.get(STORAGE_KEY_SEMANTIC)
+      Storage.get(STORAGE_KEY_SEMANTIC),
+      Storage.get(STORAGE_KEY_IGNORED)
     ]);
     if (savedBp) state.targetText = savedBp;
+    if (Array.isArray(savedIgnored)) state.ignoredSigs = new Set(savedIgnored);
     if (typeof savedSemantic === 'boolean') {
       setSemanticLenient(savedSemantic, false);
     }
