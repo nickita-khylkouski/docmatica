@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.2';
+  const VERSION = '3.6.3';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -3790,7 +3790,8 @@
   function computeWordStreamSig(flatLines) {
     let s = '';
     for (let i = 0; i < flatLines.length; i++) {
-      s += flatLines[i].line.text + '\n';
+      const l = flatLines[i].line;
+      s += Math.round(l.baseY) + ':' + Math.round(l.x) + ':' + l.text + '\n';
     }
     return s;
   }
