@@ -13,8 +13,31 @@
 (function () {
   'use strict';
 
-  if (window.__DOCMATICA_HOOK_INSTALLED__) return;
+  if (window.__DOCMATICA_HOOK_V23__) return;
+  window.__DOCMATICA_HOOK_V23__ = true;
+  window.__DOCMATICA_HOOK_V22__ = true;
   window.__DOCMATICA_HOOK_INSTALLED__ = true;
+
+  function markHookDom(attr, val) {
+    try {
+      if (document.documentElement) {
+        document.documentElement.setAttribute(attr, val);
+      }
+    } catch (_) {}
+  }
+  markHookDom('data-docmatica-hook', 'v23');
+
+  let snapshotSeq = 0;
+  let fillTextCalls = 0;
+  let patchedFillText = false;
+  const hookErrors = [];
+  function recordErr(tag, err) {
+    try {
+      if (hookErrors.length < 8) {
+        hookErrors.push(`${tag}: ${err && err.message ? err.message : String(err)}`);
+      }
+    } catch (_) {}
+  }
 
   const canvasWordsMap = new WeakMap();
   const canvasTileTopPx = new WeakMap();
@@ -30,8 +53,9 @@
       st = {
         clipStack: [],
         curClip: null,         // { left, top, right, bottom } in raw canvas backing-bitmap px
-        hasUnknownClip: false, // true if clip() was called with an unmeasured Path2D
-        pathBounds: null       // { left, top, right, bottom } in raw canvas backing-bitmap px
+        hasUnknownClip: false, // true if clip() was called with an unmeasured Path2D or curve path
+        pathBounds: null,      // { left, top, right, bottom } in raw canvas backing-bitmap px
+        pathHasUntracked: false
       };
       ctxStateMap.set(ctx, st);
     }
@@ -143,7 +167,10 @@
     const curTop = getTileTopPx(canvas);
     const prevTop = canvasTileTopPx.get(canvas);
 
-    if (isDrawCall && prevTop !== undefined && prevTop !== null && curTop !== null) {
+    // Wipe immediately if a mounted canvas tile recycled to a different page (>= 400px jump),
+    // even if buildVisiblePages() runs in the brief window before Google Docs calls clearRect!
+    // Offscreen-painted canvases have prevTop == null, so their runs are still preserved on first mount.
+    if (prevTop !== undefined && prevTop !== null && curTop !== null) {
       if (Math.abs(curTop - prevTop) >= 400) {
         canvasWordsMap.set(canvas, []);
       }
@@ -164,6 +191,38 @@
     if (!fontStr) return 15;
     const m = /(\d+(?:\.\d+)?)px/i.exec(fontStr);
     return m ? parseFloat(m[1]) : 15;
+  }
+
+  function normalizeCssFont(fontStr, cssFontSize) {
+    const fz = Math.max(8, Math.min(96, Number(cssFontSize) || 15));
+    const fzStr = `${Math.round(fz * 100) / 100}px`;
+    if (!fontStr) return `${fzStr} Arial`;
+    if (/\d+(?:\.\d+)?px/i.test(fontStr)) {
+      return fontStr.replace(/\d+(?:\.\d+)?px/i, fzStr);
+    }
+    return `${fzStr} ${fontStr}`;
+  }
+
+  function pickDominantFont(runs) {
+    if (!runs || !runs.length) return '15px Arial';
+    const weights = new Map();
+    for (const r of runs) {
+      const f = r.font || '15px Arial';
+      const len = Math.max(1, (r.text || '').length);
+      // Slight preference for non-italic fonts so a single italicized title word doesn't hijack a line's base font
+      const isItalic = /\b(?:italic|oblique)\b/i.test(f);
+      const score = len * (isItalic ? 0.65 : 1.0);
+      weights.set(f, (weights.get(f) || 0) + score);
+    }
+    let bestFont = runs[0].font || '15px Arial';
+    let bestScore = -1;
+    for (const [f, sc] of weights.entries()) {
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestFont = f;
+      }
+    }
+    return bestFont;
   }
 
   function isWhiteColor(fillStyle) {
@@ -220,6 +279,18 @@
     }
   } catch (_) {}
 
+  function isDocmaticaInternalCanvas(c) {
+    try {
+      return Boolean(
+        c &&
+        ((c.dataset && c.dataset.docmaticaInternal === '1') ||
+          (c.classList && c.classList.contains('dm-expand-canvas')))
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   function clearBand(c, x, y, w, h, m, st) {
     const runs = ensureFreshCanvas(c, true);
     if (!runs.length) return;
@@ -253,146 +324,157 @@
     );
   }
 
-  function patchContextProto(proto) {
-    if (!proto || proto.__docmaticaPatchedV21) return;
-    proto.__docmaticaPatchedV21 = true;
-
-    const origSave = proto.save;
-    if (origSave) {
-      proto.save = function () {
-        try {
-          const st = getCtxState(this);
-          st.clipStack.push({
-            clip: st.curClip ? { ...st.curClip } : null,
-            hasUnknownClip: st.hasUnknownClip
-          });
-          if (st.clipStack.length > 64) st.clipStack.shift();
-        } catch (_) {}
-        return origSave.apply(this, arguments);
-      };
+  function safePatch(proto, prop, wrap) {
+    try {
+      const orig = proto[prop];
+      if (typeof orig !== 'function') return false;
+      const wrapped = wrap(orig);
+      try {
+        proto[prop] = wrapped;
+        return proto[prop] === wrapped;
+      } catch (_) {
+        Object.defineProperty(proto, prop, {
+          value: wrapped,
+          configurable: true,
+          writable: true
+        });
+        return proto[prop] === wrapped;
+      }
+    } catch (err) {
+      recordErr(`patch:${prop}`, err);
+      return false;
     }
+  }
 
-    const origRestore = proto.restore;
-    if (origRestore) {
-      proto.restore = function () {
-        try {
-          const st = getCtxState(this);
-          const prev = st.clipStack.pop();
-          if (prev) {
-            st.curClip = prev.clip;
-            st.hasUnknownClip = prev.hasUnknownClip;
-          } else {
-            st.curClip = null;
-            st.hasUnknownClip = false;
-          }
-        } catch (_) {}
-        return origRestore.apply(this, arguments);
-      };
-    }
+  function patchContextProto(proto, isMain2D = false) {
+    if (!proto || proto.__docmaticaPatchedV22) return;
+    try {
+      proto.__docmaticaPatchedV22 = true;
+      proto.__docmaticaPatchedV21 = true;
+    } catch (_) {}
 
-    const origReset = proto.reset;
-    if (origReset) {
-      proto.reset = function () {
-        try {
-          const st = getCtxState(this);
-          st.clipStack = [];
+    safePatch(proto, 'save', (origSave) => function () {
+      try {
+        const st = getCtxState(this);
+        st.clipStack.push({
+          clip: st.curClip ? { ...st.curClip } : null,
+          hasUnknownClip: st.hasUnknownClip
+        });
+        if (st.clipStack.length > 64) st.clipStack.shift();
+      } catch (_) {}
+      return origSave.apply(this, arguments);
+    });
+
+    safePatch(proto, 'restore', (origRestore) => function () {
+      try {
+        const st = getCtxState(this);
+        const prev = st.clipStack.pop();
+        if (prev) {
+          st.curClip = prev.clip;
+          st.hasUnknownClip = prev.hasUnknownClip;
+        } else {
           st.curClip = null;
           st.hasUnknownClip = false;
-          st.pathBounds = null;
-          if (this.canvas) canvasWordsMap.set(this.canvas, []);
-        } catch (_) {}
-        return origReset.apply(this, arguments);
-      };
+        }
+      } catch (_) {}
+      return origRestore.apply(this, arguments);
+    });
+
+    safePatch(proto, 'reset', (origReset) => function () {
+      try {
+        const st = getCtxState(this);
+        st.clipStack = [];
+        st.curClip = null;
+        st.hasUnknownClip = false;
+        st.pathBounds = null;
+        st.pathHasUntracked = false;
+        if (this.canvas) canvasWordsMap.set(this.canvas, []);
+      } catch (_) {}
+      return origReset.apply(this, arguments);
+    });
+
+    safePatch(proto, 'beginPath', (origBeginPath) => function () {
+      try {
+        const st = getCtxState(this);
+        st.pathBounds = null;
+        st.pathHasUntracked = false;
+      } catch (_) {}
+      return origBeginPath.apply(this, arguments);
+    });
+
+    for (const curveMethod of ['roundRect', 'arc', 'arcTo', 'ellipse', 'bezierCurveTo', 'quadraticCurveTo']) {
+      safePatch(proto, curveMethod, (origCurve) => function () {
+        try { getCtxState(this).pathHasUntracked = true; } catch (_) {}
+        return origCurve.apply(this, arguments);
+      });
     }
 
-    const origBeginPath = proto.beginPath;
-    if (origBeginPath) {
-      proto.beginPath = function () {
-        try { getCtxState(this).pathBounds = null; } catch (_) {}
-        return origBeginPath.apply(this, arguments);
-      };
-    }
+    safePatch(proto, 'rect', (origRect) => function (x, y, w, h) {
+      try {
+        const st = getCtxState(this);
+        const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+        st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
+      } catch (_) {}
+      return origRect.apply(this, arguments);
+    });
 
-    const origRect = proto.rect;
-    if (origRect) {
-      proto.rect = function (x, y, w, h) {
-        try {
-          const st = getCtxState(this);
-          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-          st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
-        } catch (_) {}
-        return origRect.apply(this, arguments);
-      };
-    }
+    safePatch(proto, 'moveTo', (origMoveTo) => function (x, y) {
+      try {
+        const st = getCtxState(this);
+        const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+        const p = transformPoint(m, x, y);
+        st.pathBounds = expandBounds(st.pathBounds, p.x, p.y);
+      } catch (_) {}
+      return origMoveTo.apply(this, arguments);
+    });
 
-    const origMoveTo = proto.moveTo;
-    if (origMoveTo) {
-      proto.moveTo = function (x, y) {
-        try {
-          const st = getCtxState(this);
-          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-          const p = transformPoint(m, x, y);
-          st.pathBounds = expandBounds(st.pathBounds, p.x, p.y);
-        } catch (_) {}
-        return origMoveTo.apply(this, arguments);
-      };
-    }
+    safePatch(proto, 'lineTo', (origLineTo) => function (x, y) {
+      try {
+        const st = getCtxState(this);
+        const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+        const p = transformPoint(m, x, y);
+        st.pathBounds = expandBounds(st.pathBounds, p.x, p.y);
+      } catch (_) {}
+      return origLineTo.apply(this, arguments);
+    });
 
-    const origLineTo = proto.lineTo;
-    if (origLineTo) {
-      proto.lineTo = function (x, y) {
-        try {
-          const st = getCtxState(this);
-          const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-          const p = transformPoint(m, x, y);
-          st.pathBounds = expandBounds(st.pathBounds, p.x, p.y);
-        } catch (_) {}
-        return origLineTo.apply(this, arguments);
-      };
-    }
-
-    const origClip = proto.clip;
-    if (origClip) {
-      proto.clip = function (arg0) {
-        try {
-          const st = getCtxState(this);
-          if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
-            const pb = path2DBoundsMap.get(arg0);
-            if (pb) {
-              const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-              const raw = expandRectBounds(null, m, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top);
-              st.curClip = intersectRect(st.curClip, raw);
-            } else {
-              st.hasUnknownClip = true;
-            }
-          } else if (st.pathBounds) {
-            st.curClip = intersectRect(st.curClip, st.pathBounds);
+    safePatch(proto, 'clip', (origClip) => function (arg0) {
+      try {
+        const st = getCtxState(this);
+        if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
+          const pb = path2DBoundsMap.get(arg0);
+          if (pb) {
+            const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+            const raw = expandRectBounds(null, m, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top);
+            st.curClip = intersectRect(st.curClip, raw);
           } else {
             st.hasUnknownClip = true;
           }
-        } catch (_) {}
-        return origClip.apply(this, arguments);
-      };
-    }
+        } else if (st.pathBounds && !st.pathHasUntracked) {
+          st.curClip = intersectRect(st.curClip, st.pathBounds);
+        } else {
+          st.hasUnknownClip = true;
+        }
+      } catch (_) {}
+      return origClip.apply(this, arguments);
+    });
 
-    const origClearRect = proto.clearRect;
-    proto.clearRect = function (x, y, w, h) {
+    safePatch(proto, 'clearRect', (origClearRect) => function (x, y, w, h) {
       try {
         const c = this.canvas;
-        if (c && canvasWordsMap.has(c)) {
+        if (c && !isDocmaticaInternalCanvas(c) && canvasWordsMap.has(c)) {
           const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
           clearBand(c, x, y, w, h, m, getCtxState(this));
           if (c.classList && c.classList.contains('kix-canvas-tile-content')) schedulePublish();
         }
       } catch (_) {}
       return origClearRect.apply(this, arguments);
-    };
+    });
 
-    const origFillRect = proto.fillRect;
-    proto.fillRect = function (x, y, w, h) {
+    safePatch(proto, 'fillRect', (origFillRect) => function (x, y, w, h) {
       try {
         const c = this.canvas;
-        if (c && canvasWordsMap.has(c)) {
+        if (c && !isDocmaticaInternalCanvas(c) && canvasWordsMap.has(c)) {
           const gco = this.globalCompositeOperation || 'source-over';
           const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
           if (gco === 'source-over' && alpha >= 0.85 && isWhiteColor(this.fillStyle)) {
@@ -403,13 +485,16 @@
         }
       } catch (_) {}
       return origFillRect.apply(this, arguments);
-    };
+    });
 
-    const origFillText = proto.fillText;
-    proto.fillText = function (text, x, y, maxWidth) {
+    const okFill = safePatch(proto, 'fillText', (origFillText) => function (text, x, y, maxWidth) {
       try {
-        const str = text == null ? '' : String(text);
         const c = this.canvas;
+        if (isDocmaticaInternalCanvas(c)) {
+          return origFillText.apply(this, arguments);
+        }
+        fillTextCalls++;
+        const str = text == null ? '' : String(text);
         const alpha = this.globalAlpha === undefined ? 1 : this.globalAlpha;
         if (c && str.length > 0 && alpha >= 0.05 && !isWhiteColor(this.fillStyle)) {
           const runs = ensureFreshCanvas(c, true);
@@ -453,13 +538,16 @@
             const rawX = baseRawX + prefixW * scaleX;
             const rawW = Math.max(2, wordW * scaleX);
 
-            // Symmetric with clearBand(): only accept runs substantially inside the active clip rect
-            // so untouched neighbor lines grazing a dirty-band clip edge are neither cleared nor duplicated!
-            if (st.curClip) {
-              const ovX = Math.min(rawX + rawW, st.curClip.right) - Math.max(rawX, st.curClip.left);
-              const ovY = Math.min(rawY + rawH, st.curClip.bottom) - Math.max(rawY, st.curClip.top);
-              if (ovX < rawW * 0.25 || ovY < rawH * 0.35) {
-                continue;
+            // Symmetric with clearBand(): only accept runs substantially inside a valid, non-degenerate clip rect
+            if (st.curClip && !st.hasUnknownClip) {
+              const clipW = st.curClip.right - st.curClip.left;
+              const clipH = st.curClip.bottom - st.curClip.top;
+              if (clipW >= 8 && clipH >= 8) {
+                const ovX = Math.min(rawX + rawW, st.curClip.right) - Math.max(rawX, st.curClip.left);
+                const ovY = Math.min(rawY + rawH, st.curClip.bottom) - Math.max(rawY, st.curClip.top);
+                if (ovX < rawW * 0.25 || ovY < rawH * 0.35) {
+                  continue;
+                }
               }
             }
 
@@ -491,18 +579,21 @@
             });
           }
 
-          if (c.classList && c.classList.contains('kix-canvas-tile-content')) {
+          if ((c.classList && c.classList.contains('kix-canvas-tile-content')) || (c.width >= 300 && c.height >= 300)) {
             schedulePublish();
           }
         }
       } catch (_) {}
       return origFillText.apply(this, arguments);
-    };
+    });
+    if (isMain2D && okFill) patchedFillText = true;
 
-    const origDrawImage = proto.drawImage;
-    proto.drawImage = function (image) {
+    safePatch(proto, 'drawImage', (origDrawImage) => function (image) {
       try {
         const dst = this.canvas;
+        if (isDocmaticaInternalCanvas(dst)) {
+          return origDrawImage.apply(this, arguments);
+        }
         const isCanvas =
           image instanceof HTMLCanvasElement ||
           (typeof OffscreenCanvas !== 'undefined' && image instanceof OffscreenCanvas);
@@ -565,12 +656,22 @@
         }
       } catch (_) {}
       return origDrawImage.apply(this, arguments);
-    };
+    });
   }
 
-  patchContextProto(CanvasRenderingContext2D.prototype);
-  if (typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
-    patchContextProto(OffscreenCanvasRenderingContext2D.prototype);
+  try {
+    if (typeof CanvasRenderingContext2D !== 'undefined') {
+      patchContextProto(CanvasRenderingContext2D.prototype, true);
+    }
+  } catch (err) {
+    recordErr('patch2d', err);
+  }
+  try {
+    if (typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
+      patchContextProto(OffscreenCanvasRenderingContext2D.prototype, false);
+    }
+  } catch (err) {
+    recordErr('patchOffscreen', err);
   }
 
   function extractModelChunkText() {
@@ -630,7 +731,17 @@
         const h = Math.max(8, r.rawH * scaleY);
         const baseY = r.rawBaseY * scaleY;
         if (x < -20 || y < -20 || x > rect.width + 20 || y > rect.height + 20) continue;
-        cssRuns.push({ text: r.text, font: r.font, fontSize: r.fontSize * scaleY, x, y, w, h, baseY });
+        const cssFontSize = r.fontSize * scaleY;
+        cssRuns.push({
+          text: r.text,
+          font: normalizeCssFont(r.font, cssFontSize),
+          fontSize: cssFontSize,
+          x,
+          y,
+          w,
+          h,
+          baseY
+        });
       }
 
       const dedup = [];
@@ -682,7 +793,10 @@
               x: r.x,
               y: r.y,
               w: r.w,
-              h: r.h
+              h: r.h,
+              baseY: r.baseY,
+              font: r.font,
+              fontSize: r.fontSize
             });
           }
         }
@@ -690,10 +804,12 @@
         const minY = Math.min(...words.map(w => w.y));
         const maxR = Math.max(...words.map(w => w.x + w.w));
         const maxB = Math.max(...words.map(w => w.y + w.h));
+        const domFont = pickDominantFont(cl.runs);
+        const domFontSize = parseFontSize(domFont) || cl.runs[0]?.fontSize || 15;
         return {
           text: words.map(w => w.text).join(' '),
-          font: cl.runs[0]?.font || '15px Arial',
-          fontSize: cl.runs[0]?.fontSize || 15,
+          font: domFont,
+          fontSize: domFontSize,
           x: minX,
           y: minY,
           w: maxR - minX,
@@ -737,37 +853,117 @@
 
   let cachedInitialModelText = '';
 
-  function publishSnapshot() {
-    if (!cachedInitialModelText) {
-      cachedInitialModelText = extractModelChunkText();
+  let forceRepaintBusy = false;
+  function forceCanvasRepaint() {
+    if (forceRepaintBusy) return;
+    const ed = document.querySelector('.kix-appview-editor');
+    if (!ed) {
+      publishSnapshot();
+      return;
     }
-    const pages = buildVisiblePages();
-
-    window.postMessage(
-      {
-        __docmatica: true,
-        type: 'DOCMATICA_CANVAS_SNAPSHOT',
-        modelText: cachedInitialModelText,
-        pages,
-        ts: Date.now()
-      },
-      '*'
-    );
+    forceRepaintBusy = true;
+    const origTop = ed.scrollTop;
+    const maxScroll = Math.max(0, ed.scrollHeight - ed.clientHeight);
+    const jumpDist = Math.max(2400, (ed.clientHeight || 800) * 2.5);
+    const distDown = maxScroll - origTop;
+    const distUp = origTop;
+    const jumpTop = distDown >= distUp
+      ? Math.min(maxScroll, origTop + jumpDist)
+      : Math.max(0, origTop - jumpDist);
+    if (Math.abs(jumpTop - origTop) < 300) {
+      // Short 1-page doc: toggle a tiny resize event + publish
+      window.dispatchEvent(new Event('resize'));
+      setTimeout(() => {
+        forceRepaintBusy = false;
+        publishSnapshot();
+      }, 250);
+      return;
+    }
+    ed.scrollTop = jumpTop;
+    setTimeout(() => {
+      ed.scrollTop = origTop;
+      setTimeout(() => {
+        forceRepaintBusy = false;
+        publishSnapshot();
+      }, 360);
+    }, 220);
   }
 
-  window.addEventListener('message', (ev) => {
-    if (ev.source !== window || !ev.data || !ev.data.__docmatica) return;
-    if (ev.data.type === 'DOCMATICA_REQUEST_SNAPSHOT') publishSnapshot();
+  function emitToOverlay(payload) {
+    try {
+      document.dispatchEvent(new CustomEvent('docmatica:snapshot', {
+        detail: JSON.stringify(payload)
+      }));
+    } catch (_) {}
+    try {
+      window.postMessage(payload, '*');
+    } catch (_) {}
+  }
+
+  function publishSnapshot() {
+    markHookDom('data-docmatica-hook', 'v23');
+    let pages = [];
+    let canvasCount = 0;
+    try {
+      if (!cachedInitialModelText) {
+        cachedInitialModelText = extractModelChunkText();
+      }
+    } catch (err) {
+      recordErr('modelChunk', err);
+    }
+    try {
+      canvasCount = document.querySelectorAll('canvas.kix-canvas-tile-content').length;
+      pages = buildVisiblePages();
+    } catch (err) {
+      recordErr('buildPages', err);
+    }
+
+    emitToOverlay({
+      __docmatica: true,
+      type: 'DOCMATICA_CANVAS_SNAPSHOT',
+      seq: ++snapshotSeq,
+      hookAlive: true,
+      fillTextCalls,
+      patchedFillText,
+      errors: hookErrors.slice(0, 5),
+      canvasCount,
+      modelText: cachedInitialModelText,
+      pages,
+      ts: Date.now()
+    });
+  }
+
+  function handleCommand(data) {
+    if (!data || !data.__docmatica) return;
+    if (data.type === 'DOCMATICA_REQUEST_SNAPSHOT') publishSnapshot();
+    else if (data.type === 'DOCMATICA_FORCE_REPAINT') forceCanvasRepaint();
+  }
+
+  document.addEventListener('docmatica:cmd', (ev) => {
+    try {
+      const data = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+      handleCommand(data);
+    } catch (_) {}
   });
 
-  // Also observe DOM canvas swaps/mounts in the editor so newly mounted offscreen canvases publish immediately!
+  window.addEventListener('message', (ev) => {
+    if (!ev.data || !ev.data.__docmatica) return;
+    if (ev.origin && ev.origin !== location.origin) return;
+    handleCommand(ev.data);
+  });
+
+  // Observe DOM canvas swaps/mounts AND late class additions so newly mounted/classed canvases always publish!
   function bindCanvasDomObserver() {
-    if (typeof MutationObserver === 'undefined' || typeof document.querySelector !== 'function') return;
-    const root = document.querySelector('.kix-appview-editor') || document.body;
-    if (!root || root.__dmDomObserved) return;
+    if (typeof MutationObserver === 'undefined' || !document.documentElement) return;
+    const root = document.documentElement;
+    if (root.__dmDomObserved) return;
     root.__dmDomObserved = true;
     new MutationObserver((muts) => {
       for (const m of muts) {
+        if (m.type === 'attributes' && m.target && m.target.tagName === 'CANVAS' && m.target.classList?.contains('kix-canvas-tile-content')) {
+          schedulePublish(35);
+          return;
+        }
         if (m.addedNodes && m.addedNodes.length > 0) {
           for (const n of m.addedNodes) {
             if (n.nodeType === 1 && (n.tagName === 'CANVAS' || (n.querySelector && n.querySelector('canvas.kix-canvas-tile-content')))) {
@@ -777,26 +973,32 @@
           }
         }
       }
-    }).observe(root, { childList: true, subtree: true });
+    }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
+      markHookDom('data-docmatica-hook', 'v23');
       bindCanvasDomObserver();
       setTimeout(publishSnapshot, 400);
     });
   } else {
+    markHookDom('data-docmatica-hook', 'v23');
     bindCanvasDomObserver();
-    setTimeout(publishSnapshot, 200);
+    setTimeout(publishSnapshot, 120);
   }
   window.addEventListener('load', () => {
+    markHookDom('data-docmatica-hook', 'v23');
     bindCanvasDomObserver();
     setTimeout(publishSnapshot, 750);
   });
 
   window.__DOCMATICA_HOOK__ = {
+    version: 'v23',
     publishSnapshot,
+    forceCanvasRepaint,
     buildVisiblePages,
-    extractModelChunkText
+    extractModelChunkText,
+    getStats: () => ({ fillTextCalls, patchedFillText, errors: hookErrors.slice() })
   };
 })();

@@ -12,18 +12,20 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 
 ## ✨ Features
 
-- **Pure Litematica Workflow on Real Google Docs:**
-  - **Red strikethrough** marks wrong words, case mismatches, missing spaces, and accidental double spaces—coalesced cleanly into natural phrases.
-  - **Sleek cyan `+` ticks** appear only at pure insertion spots (zero visual clutter on red spans).
-  - **Delete the red text → translucent graphite ghost text snaps to your blinking cursor** on the exact same pixel baseline, shrinking character-by-character as you type with **zero flicker**.
+- **Real In-Canvas Reflow Expansion (Hover & Typing):**
+  - **Hover over any replace (`›`) or insert/suffix (`+`)** — or place your cursor to type — and the target text **expands directly inside Google Docs’ canvas**, pushing following words onto wrapped lines (preserving native Google Docs italics, bold, kerning, and comment highlights via Retina canvas blitting) and shifting lower paragraphs and markers in lockstep with zero floating overlay collisions.
+  - **Distinct edit cues:** pure deletes show red strikethrough (with a hover `Delete` pill); replacements show red strikethrough + dotted blue underline + blue `›` pip; pure insertions and missing punctuation/suffixes show crisp blue `+` ticks; already-matched paragraphs stay completely clutter-free.
+  - **Scroll-anchored at 120Hz:** overlays mount inside `.kix-appview-editor` so fast scrolling has zero lag or vertical drift, with multi-account (`/document/u/<n>/d/...`) support and resilient MAIN-world hook injection.
+- **Weighted Affine-Gap Diff Engine (`engine/diff-engine.js`):**
+  - 2-state Gotoh affine-gap DP weights content words over stopwords, penalizes gap opens and sentence-boundary mismatches so stray `"the"`/`"of"`/`"and"` matches never fragment rewrites, pairs typos/plurals in place, and classifies pure punctuation/inflection suffixes cleanly.
 - **Three Instant View Modes (`Alt+V`):**
-  - **Edit** — Pixel-locked tracing overlay directly over your real Google Doc.
+  - **Edit** — Pixel-locked tracing & in-canvas reflow overlay directly over your real Google Doc.
   - **Preview** — Clean 100% opaque paper view showing matched words in solid black ink and remaining edits in shaded graphite, synced live as you type.
   - **Off** — Hides the overlay cleanly in one keypress.
 - **Smart Navigation & Feedback:**
   - **`Next` (`Alt+N`)** jumps straight to the next unfinished edit and pulses a hairline focus frame around it.
   - **Smart Move Detection (`Moves`)** detects relocated paragraphs so you can cut-and-paste instead of retyping.
-  - **Live `%` progress meter** + per-paragraph completion badges (`✓`) + quiet `✓` confirmation pulse.
+  - **Live `%` progress meter** + per-paragraph progress badges (shown only on paragraphs with remaining edits) + quiet `✓` completion pulse.
 
 ---
 

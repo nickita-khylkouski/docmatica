@@ -95,7 +95,8 @@
     const na = normalizeForCompare(a);
     const nb = normalizeForCompare(b);
     if (na === nb) return 1.0;
-    if (/^wc\s*:/i.test(na) && /^wc\s*:/i.test(nb)) return 0.98;
+    if (/^(?:wc|word\s*count)\s*:/i.test(na) && /^(?:wc|word\s*count)\s*:/i.test(nb)) return 0.98;
+    if (/^session\s*:/i.test(na) && /^session\s*:/i.test(nb)) return 0.98;
     const urlA = (na.match(/https?:\/\/\S+/) || [''])[0].replace(/[.,;]+$/, '');
     const urlB = (nb.match(/https?:\/\/\S+/) || [''])[0].replace(/[.,;]+$/, '');
     if (urlA && urlB) return urlA === urlB ? 0.96 : diceSimilarity(urlA, urlB) * 0.35;
@@ -123,10 +124,12 @@
         inSources = true; kind = 'header'; label = 'Sources';
       } else if (inSources || /^-\s+/.test(trimmed) || /^https?:\/\//i.test(trimmed)) {
         kind = 'source'; label = 'Source';
-      } else if (/^wc\s*:/i.test(trimmed)) {
+      } else if (/^(?:wc|word\s*count)\s*:/i.test(trimmed)) {
         kind = 'meta'; label = 'Word Count';
+      } else if (/^session\s*:/i.test(trimmed)) {
+        kind = 'meta'; label = 'Session';
       } else if (
-        /^#?\d+:/.test(trimmed) ||
+        /^(?:title\s*)?#?\d+\s*:/i.test(trimmed) ||
         (trimmed.length < 70 && !/[.!?]\s+[A-Z]/.test(trimmed) && i < 3)
       ) {
         kind = 'header'; label = 'Header';
@@ -186,8 +189,8 @@
       const isRightAligned = leftMargin > pageW * 0.48 && line.w < pageW * 0.45;
       const isSourcesHeader = /^sources\s*:?$/i.test(txt) || /^works cited$/i.test(txt);
       if (isSourcesHeader) inSourcesSection = true;
-      const isMeta = /^wc\s*:/i.test(txt) || isSourcesHeader;
-      const isTitleStart = /^#?\d+:/.test(txt);
+      const isMeta = /^(?:wc|word\s*count|session)\s*:/i.test(txt) || isSourcesHeader;
+      const isTitleStart = /^(?:title\s*)?#?\d+\s*:/i.test(txt);
       const isBullet = /^[-•]\s/.test(txt) || (/^https?:\/\//i.test(txt) && leftMargin < bodyLeftX + 24);
 
       // Running page headers (on Page 2+) and page-number footers must NOT interrupt a body
@@ -243,15 +246,17 @@
         const vGap = samePage ? line.baseY - prev.line.baseY : Infinity;
         const prevTxt = prev ? prev.line.text.trim() : '';
         const prevW = prev ? (prev.page.width || 816) : 816;
+        const prevH = prev ? (prev.page.height || 1056) : 1056;
         const prevLM = prev ? prev.line.x : 0;
         const prevRM = prev ? prevW - (prev.line.x + prev.line.w) : 0;
-        const prevTitleStart = /^#?\d+:/.test(prevTxt);
+        const prevTitleStart = /^(?:title\s*)?#?\d+\s*:/i.test(prevTxt);
+        const prevIsMeta = /^(?:wc|word\s*count|session)\s*:/i.test(prevTxt) || /^sources\s*:?$/i.test(prevTxt) || /^works cited$/i.test(prevTxt);
         const curIsBodyFlushLeft = samePage && vGap <= linePitch * 1.4 && Math.abs(leftMargin - bodyLeftX) <= 16;
         const prevSymmetricCentered =
           prev &&
           !curIsBodyFlushLeft &&
           !inSourcesSection &&
-          !/^wc\s*:/i.test(prevTxt) &&
+          !prevIsMeta &&
           Math.abs(prevLM - prevRM) < 42 &&
           prevLM > bodyLeftX + 12 &&
           prevRM > bodyLeftX + 12;
@@ -259,15 +264,25 @@
           prev &&
           !prevTitleStart &&
           !prevSymmetricCentered &&
-          !/^wc\s*:/i.test(prevTxt) &&
+          !prevIsMeta &&
           !inSourcesSection &&
           prevLM >= bodyLeftX + 24 &&
           prevLM <= bodyLeftX + 76 &&
           (Math.abs(leftMargin - bodyLeftX) <= 16 || Math.abs(prevLM - prevRM) > 28);
         const prevCentered = prev && !prevWasIndented && (prevSymmetricCentered || (prevTitleStart && prevLM > bodyLeftX + 12));
         const prevRight = prev && prevLM > prevW * 0.48 && prev.line.w < prevW * 0.45;
+        const prevReachedPageBottom =
+          prev &&
+          !prevIsMeta &&
+          !prevTitleStart &&
+          prev.line.baseY >= prevH - 180 &&
+          prev.line.w > prevW * 0.45 &&
+          !/[.!?]["'\u201D\u2019]?$/.test(prevTxt);
 
-        if (isMeta || isTitleStart || isBullet || isIndented) {
+        if (isMeta || prevIsMeta || isTitleStart || isBullet || isIndented) {
+          startNew = true;
+        } else if (!samePage && !prevReachedPageBottom) {
+          // Manual page break or short page (e.g., cover/title page) always starts a new paragraph!
           startNew = true;
         } else if (isCentered && !prevCentered) {
           startNew = true;
@@ -290,7 +305,7 @@
           vGap <= linePitch * (prevTitleStart ? 1.85 : 1.48) &&
           !isMeta &&
           !isTitleStart &&
-          !/^wc\s*:/i.test(prevTxt)
+          !prevIsMeta
         ) {
           startNew = false;
         }
@@ -327,6 +342,9 @@
             y: w.y,
             w: w.w,
             h: w.h,
+            baseY: w.baseY || fl.line.baseY,
+            font: w.font || fl.line.font,
+            fontSize: w.fontSize || fl.line.fontSize,
             fl,
             lineIdxInPara: li,
             wordIdxInLine: wi
@@ -355,8 +373,88 @@
     });
   }
 
+  function endsSentence(s) {
+    return /[.!?]["'\u201D\u2019]?$/.test(s);
+  }
+
+  function wordMatchWeight(w, isStrict) {
+    const l = w.loose;
+    if (!l || STOP_WORDS.has(l)) return isStrict ? 5 : 4;
+    if (l.length >= 7) return isStrict ? 12 : 9;
+    if (l.length >= 4) return isStrict ? 10 : 7;
+    return isStrict ? 8 : 6;
+  }
+
+  function fastEditDistLe2(a, b) {
+    const la = a.length;
+    const lb = b.length;
+    if (Math.abs(la - lb) > 2) return 3;
+    let prev = new Uint8Array(lb + 1);
+    let curr = new Uint8Array(lb + 1);
+    for (let j = 0; j <= lb; j++) prev[j] = j;
+    for (let i = 1; i <= la; i++) {
+      curr[0] = i;
+      let rowMin = i;
+      const ca = a.charCodeAt(i - 1);
+      for (let j = 1; j <= lb; j++) {
+        const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+        const v = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+        curr[j] = v;
+        if (v < rowMin) rowMin = v;
+      }
+      if (rowMin > 2) return 3;
+      const tmp = prev; prev = curr; curr = tmp;
+    }
+    return prev[lb];
+  }
+
+  // Small tie-break bonus inside EDIT state so typos/inflections ("art"↔"arts", "Ringleblum"↔"Ringelblum",
+  // "tench"↔"trench", "fasts"↔"facts") align cleanly in place without ever overriding real word matches.
+  function nearWordBonus(wa, wb) {
+    const la = wa.loose;
+    const lb = wb.loose;
+    if (!la || !lb) return 0;
+    const lenA = la.length;
+    const lenB = lb.length;
+    const maxL = lenA > lenB ? lenA : lenB;
+    if (maxL < 3 || Math.abs(lenA - lenB) > 2) return 0;
+    // O(1) pre-filter: must share first or last character
+    if (la.charCodeAt(0) !== lb.charCodeAt(0) && la.charCodeAt(lenA - 1) !== lb.charCodeAt(lenB - 1)) {
+      return 0;
+    }
+    const d = fastEditDistLe2(la, lb);
+    if (d <= 2 && 1 - d / maxL >= 0.66) return 2;
+    return 0;
+  }
+
+  function classifySuffixEdit(canvasWord, insertWords) {
+    if (!canvasWord || !insertWords || !insertWords.length) return null;
+    const t = normStrict(canvasWord.text);
+    const e0 = normStrict(insertWords[0]);
+    if (!t || !e0 || e0.length <= t.length || !e0.startsWith(t)) return null;
+    const suffix = e0.slice(t.length);
+    const isPunctOnly = /^[,.;:!?)\]"'\u201D\u2019]+$/.test(suffix);
+    const isSimpleInflection =
+      canvasWord.loose.length >= 3 &&
+      /^(?:s|es|ed|ing|ly|'s|\u2019s)[,.;:!?)\]"'\u201D\u2019]*$/i.test(suffix);
+    if (!isPunctOnly && !isSimpleInflection) return null;
+    return {
+      suffixText: suffix,
+      extraWords: insertWords.slice(1)
+    };
+  }
+
   /**
-   * Zero-Hop Global DP Alignment directly between live `canvasWords[]` and `targetParaText`!
+   * Zero-Hop Weighted Affine-Gap Gotoh DP directly between live `canvasWords[]` and `targetParaText`!
+   *
+   * Improvements over unweighted LCS:
+   *  - Content words outweigh stopwords (5/4 vs 8-12), and switching between MATCH and EDIT
+   *    pays an affine gap-open penalty (SWITCH = 5) so stray "the"/"of"/"and"/"it"/"to" words
+   *    NEVER shatter a clean rewrite across unrelated sentences.
+   *  - Sentence-boundary mismatches (. / ? / !) are penalized so end-of-sentence words don't
+   *    accidentally bridge across sentences.
+   *  - Fast near-word pairing keeps typos & plurals ("art"↔"arts", "Ringleblum"↔"Ringelblum")
+   *    aligned cleanly in place.
    *
    * Returns:
    *  - wordStates[i]: 'matched' | 'wrong' for EVERY canvasWord i
@@ -369,18 +467,93 @@
     const n = a.length;
     const m = b.length;
 
-    // Global DP: strict exact match = +3, loose punctuation/case match = +2 (still marks punctuation tweak),
-    // or prefix match on a word = handled in cursor ghost!
-    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    const NEG = -1000000000;
+    const SWITCH = 5;
+    const stride = m + 1;
+
+    // 2-state suffix DP:
+    //  dpM[i,j] = best score of suffix (i..n, j..m) entering from MATCH state
+    //  dpE[i,j] = best score of suffix (i..n, j..m) entering from EDIT  state
+    const dpM = new Int32Array((n + 1) * stride);
+    const dpE = new Int32Array((n + 1) * stride);
+
+    for (let i = 0; i <= n; i++) {
+      const idx = i * stride + m;
+      dpM[idx] = i < n ? -SWITCH : 0;
+      dpE[idx] = 0;
+    }
+    for (let j = 0; j < m; j++) {
+      const idx = n * stride + j;
+      dpM[idx] = -SWITCH;
+      dpE[idx] = 0;
+    }
+
+    const aSent = new Uint8Array(n);
+    const aStrictW = new Uint8Array(n);
+    const aLooseW = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      aSent[i] = endsSentence(a[i].strict) ? 1 : 0;
+      aStrictW[i] = wordMatchWeight(a[i], true);
+      aLooseW[i] = wordMatchWeight(a[i], false);
+    }
+    const bSent = new Uint8Array(m);
+    for (let j = 0; j < m; j++) {
+      bSent[j] = endsSentence(b[j].strict) ? 1 : 0;
+    }
+
     for (let i = n - 1; i >= 0; i--) {
+      const ai = a[i];
+      const aiStrict = ai.strict;
+      const aiLoose = ai.loose;
+      const aiS = aSent[i];
+      const sw = aStrictW[i];
+      const lw = aLooseW[i];
+      const rowOff = i * stride;
+      const nextRowOff = (i + 1) * stride;
+
       for (let j = m - 1; j >= 0; j--) {
-        if (a[i].strict === b[j].strict) {
-          dp[i][j] = dp[i + 1][j + 1] + 3;
-        } else if (a[i].loose && a[i].loose === b[j].loose) {
-          dp[i][j] = dp[i + 1][j + 1] + 2;
-        } else {
-          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        const bj = b[j];
+        const idx = rowOff + j;
+        const dIdx = nextRowOff + j;
+        const iIdx = rowOff + j + 1;
+        const mIdx = nextRowOff + j + 1;
+
+        let matchGain = NEG;
+        if (aiStrict === bj.strict) {
+          matchGain = sw;
+        } else if (aiLoose && aiLoose === bj.loose) {
+          matchGain = aiS !== bSent[j] ? Math.max(2, lw - 4) : lw;
         }
+
+        const subBonus = matchGain === NEG ? nearWordBonus(ai, bj) : 0;
+
+        // Entering from MATCH state
+        let bestM = NEG;
+        if (matchGain !== NEG) {
+          bestM = matchGain + dpM[mIdx];
+        }
+        const delFromM = -SWITCH + dpE[dIdx];
+        const insFromM = -SWITCH + dpE[iIdx];
+        if (delFromM > bestM) bestM = delFromM;
+        if (insFromM > bestM) bestM = insFromM;
+        if (subBonus > 0) {
+          const subFromM = -SWITCH + subBonus + dpE[mIdx];
+          if (subFromM > bestM) bestM = subFromM;
+        }
+        dpM[idx] = bestM;
+
+        // Entering from EDIT state
+        let bestE = dpE[dIdx];
+        if (dpE[iIdx] > bestE) bestE = dpE[iIdx];
+        if (subBonus > 0) {
+          const subFromE = subBonus + dpE[mIdx];
+          if (subFromE > bestE) bestE = subFromE;
+        }
+        if (matchGain !== NEG) {
+          const toMatch = -SWITCH + matchGain + dpM[mIdx];
+          if (toMatch > bestE) bestE = toMatch;
+        }
+        dpE[idx] = bestE;
       }
     }
 
@@ -388,31 +561,75 @@
     const slotGhosts = Array.from({ length: n + 1 }, () => []);
     let matched = 0, wrong = 0, missing = 0;
 
-    let i = 0, j = 0;
+    let i = 0, j = 0, inEdit = false;
     while (i < n || j < m) {
-      if (i < n && j < m && a[i].strict === b[j].strict) {
-        wordStates[i] = 'matched';
-        matched++;
-        i++; j++;
-      } else if (
-        i < n && j < m &&
-        a[i].loose && a[i].loose === b[j].loose &&
-        dp[i][j] === dp[i + 1][j + 1] + 2
-      ) {
-        // Same word, minor punctuation difference -> mark wrong & suggest exact punctuated word right at slot i+1
-        wordStates[i] = 'wrong';
-        wrong++;
-        slotGhosts[i + 1].push(b[j].raw);
-        missing++;
-        i++; j++;
-      } else if (i < n && (j === m || dp[i + 1][j] >= dp[i][j + 1])) {
-        wordStates[i] = 'wrong';
-        wrong++;
-        i++;
-      } else {
+      if (i === n) {
         slotGhosts[i].push(b[j].raw);
         missing++;
         j++;
+        inEdit = true;
+        continue;
+      }
+      if (j === m) {
+        wordStates[i] = 'wrong';
+        wrong++;
+        i++;
+        inEdit = true;
+        continue;
+      }
+
+      const ai = a[i];
+      const bj = b[j];
+      const idx = i * stride + j;
+      const dIdx = (i + 1) * stride + j;
+      const iIdx = i * stride + j + 1;
+      const mIdx = (i + 1) * stride + j + 1;
+      const curVal = inEdit ? dpE[idx] : dpM[idx];
+
+      let matchGain = NEG;
+      let isStrict = false;
+      if (ai.strict === bj.strict) {
+        matchGain = aStrictW[i];
+        isStrict = true;
+      } else if (ai.loose && ai.loose === bj.loose) {
+        matchGain = aSent[i] !== bSent[j] ? Math.max(2, aLooseW[i] - 4) : aLooseW[i];
+      }
+      const subBonus = matchGain === NEG ? nearWordBonus(ai, bj) : 0;
+
+      const matchScore = matchGain !== NEG ? ((inEdit ? -SWITCH : 0) + matchGain + dpM[mIdx]) : NEG;
+      const subScore = subBonus > 0 ? ((inEdit ? 0 : -SWITCH) + subBonus + dpE[mIdx]) : NEG;
+      const delScore = (inEdit ? 0 : -SWITCH) + dpE[dIdx];
+
+      if (matchGain !== NEG && matchScore === curVal) {
+        if (isStrict) {
+          wordStates[i] = 'matched';
+          matched++;
+        } else {
+          // Same word, minor punctuation or case difference -> mark wrong & suggest exact form at slot i+1
+          wordStates[i] = 'wrong';
+          wrong++;
+          slotGhosts[i + 1].push(bj.raw);
+          missing++;
+        }
+        i++; j++;
+        inEdit = false;
+      } else if (subBonus > 0 && subScore === curVal) {
+        wordStates[i] = 'wrong';
+        wrong++;
+        slotGhosts[i + 1].push(bj.raw);
+        missing++;
+        i++; j++;
+        inEdit = true;
+      } else if (delScore === curVal) {
+        wordStates[i] = 'wrong';
+        wrong++;
+        i++;
+        inEdit = true;
+      } else {
+        slotGhosts[i].push(bj.raw);
+        missing++;
+        j++;
+        inEdit = true;
       }
     }
 
@@ -426,21 +643,23 @@
       slotGhosts[n] = [];
     }
 
-    // Eliminate awkward 1-word stopword islands (e.g. accidental LCS match on "a" or "of" sandwiched
-    // between two replacement spans!) so humans edit natural phrases instead of keeping a lone "a"!
-    const TINY_STOP = new Set(['a','an','the','of','to','in','on','at','by','for','or','as','is','be','it']);
+    // Absorb any remaining 1-word stopword island bounded on BOTH sides by active edits
+    // (either wrong words OR non-empty insertions) inside substantial rewrites.
+    const TINY_STOP = new Set(['a','an','the','of','to','in','on','at','by','for','or','and','as','is','be','it','that']);
     for (let k = 1; k < n - 1; k++) {
       if (wordStates[k] !== 'matched' || !TINY_STOP.has(a[k].loose)) continue;
-      if (wordStates[k - 1] !== 'wrong' || wordStates[k + 1] !== 'wrong') continue;
-      // Check if BOTH left wrong span and right wrong span have replacement ghosts
-      let l = k - 1;
-      while (l > 0 && wordStates[l - 1] === 'wrong') l--;
-      let r = k + 1;
-      while (r + 1 < n && wordStates[r + 1] === 'wrong') r++;
-      let leftHasGhost = false, rightHasGhost = false;
-      for (let s = l; s <= k; s++) if (slotGhosts[s].length > 0) leftHasGhost = true;
-      for (let s = k + 1; s <= r + 1; s++) if (slotGhosts[s].length > 0) rightHasGhost = true;
-      if (leftHasGhost && rightHasGhost && (r - l) >= 3) {
+      const leftHasEdit = wordStates[k - 1] === 'wrong' || slotGhosts[k].length > 0;
+      const rightHasEdit = wordStates[k + 1] === 'wrong' || slotGhosts[k + 1].length > 0;
+      if (!leftHasEdit || !rightHasEdit) continue;
+      let leftSpan = slotGhosts[k].length;
+      for (let l = k - 1; l >= 0 && wordStates[l] === 'wrong'; l--) {
+        leftSpan += 1 + slotGhosts[l].length;
+      }
+      let rightSpan = slotGhosts[k + 1].length;
+      for (let r = k + 1; r < n && wordStates[r] === 'wrong'; r++) {
+        rightSpan += 1 + slotGhosts[r + 1].length;
+      }
+      if (leftSpan + rightSpan >= 4) {
         wordStates[k] = 'wrong';
         slotGhosts[k + 1].unshift(a[k].text);
         matched--;
@@ -449,8 +668,7 @@
       }
     }
 
-    // Coalesce contiguous 'wrong' blocks so a single replacement phrase (e.g. "verified data)." or
-    // "people. However,") is NEVER split by loose-match mid-phrase ghosts!
+    // Coalesce contiguous 'wrong' blocks so a single replacement phrase is NEVER split by mid-phrase ghosts!
     let p = 0;
     while (p < n) {
       if (wordStates[p] !== 'wrong') { p++; continue; }
@@ -478,7 +696,7 @@
 
   /**
    * Extract clean, non-fragmented edit spans from an alignment for UI rendering,
-   * passive hover previews, pure-insertion markers, and Next Edit navigation!
+   * in-canvas hover expansion, pure-insertion markers, suffix additions, and Next Edit navigation!
    */
   function getEditSpans(canvasPara, alignment) {
     const words = canvasPara.words;
@@ -494,6 +712,7 @@
         wordEnd: -1,
         deleteText: '',
         insertWords: [...slotGhosts[0]],
+        noLeadingSpace: false,
         slot: 0
       });
     } else if (n === 0 && slotGhosts[0].length > 0) {
@@ -503,6 +722,7 @@
         wordEnd: -1,
         deleteText: '',
         insertWords: [...slotGhosts[0]],
+        noLeadingSpace: false,
         slot: 0
       });
     }
@@ -513,14 +733,29 @@
         let j = i;
         while (j + 1 < n && wordStates[j + 1] === 'wrong') j++;
         const ins = slotGhosts[j + 1] || [];
-        spans.push({
-          type: ins.length > 0 ? 'replace' : 'delete',
-          wordStart: i,
-          wordEnd: j,
-          deleteText: words.slice(i, j + 1).map(w => w.text).join(' '),
-          insertWords: [...ins],
-          slot: j + 1
-        });
+        const suffixInfo = i === j && ins.length > 0 ? classifySuffixEdit(words[i], ins) : null;
+        if (suffixInfo) {
+          spans.push({
+            type: 'suffix',
+            wordStart: i,
+            wordEnd: i,
+            deleteText: '',
+            insertWords: [suffixInfo.suffixText, ...suffixInfo.extraWords],
+            fullTargetWords: [...ins],
+            noLeadingSpace: true,
+            slot: i + 1
+          });
+        } else {
+          spans.push({
+            type: ins.length > 0 ? 'replace' : 'delete',
+            wordStart: i,
+            wordEnd: j,
+            deleteText: words.slice(i, j + 1).map(w => w.text).join(' '),
+            insertWords: [...ins],
+            noLeadingSpace: false,
+            slot: j + 1
+          });
+        }
         i = j + 1;
       } else {
         // Matched word: check for a PURE INSERTION right after it (next word is also matched or end of para)
@@ -531,6 +766,7 @@
             wordEnd: -1,
             deleteText: '',
             insertWords: [...slotGhosts[i + 1]],
+            noLeadingSpace: false,
             slot: i + 1
           });
         }
@@ -640,12 +876,26 @@
     if (prefixTrim > 0) text = text.slice(prefixTrim);
     if (needsLeadingSpace && text && !text.startsWith(' ')) text = ' ' + text;
 
+    let replaceEndWordIdx = -1;
+    if (wrongWordsAhead >= 1) {
+      let r = slot;
+      while (r < n && wordStates[r] === 'wrong') r++;
+      replaceEndWordIdx = r - 1;
+    } else if (hasUndeletedWrongBehind && slot > 0) {
+      replaceEndWordIdx = slot - 1;
+    }
+
     return {
       ghostText: text,
+      rawGhostWords: ghostWords,
       hasWrongImmediatelyAhead: wrongWordsAhead >= 1 || hasUndeletedWrongBehind,
       wrongWordsAhead,
       hasUndeletedWrongBehind,
-      prefixTrim
+      replaceEndWordIdx,
+      prefixTrim,
+      activeTypingWordIdx: prefixTrim > 0 && slot > 0 ? slot - 1 : -1,
+      anchorWordIdx: slot - 1,
+      noLeadingSpace: prefixTrim > 0 || !needsLeadingSpace
     };
   }
 
@@ -659,9 +909,9 @@
     // Classify each visible canvas paragraph kind so headers ONLY match headers and body ONLY matches body!
     function guessCanvasKind(cp) {
       const t = cp.text.trim();
-      if (/^wc\s*:/i.test(t)) return 'meta';
+      if (/^(?:wc|word\s*count|session)\s*:/i.test(t)) return 'meta';
       if (/^sources\s*:?$/i.test(t) || /^works cited$/i.test(t)) return 'header';
-      if (/^#?\d+:/.test(t)) return 'header';
+      if (/^(?:title\s*)?#?\d+\s*:/i.test(t)) return 'header';
       if (cp.idx === 0 && cp.words.length <= 10 && !/[.!?]$/.test(t)) return 'header';
       if (/^[-•]\s|^https?:\/\//i.test(t)) return 'source';
       return 'body';
@@ -686,7 +936,7 @@
             sim = Math.max(sim, paraSimilarity(cp.text, head) * 0.96);
           }
         }
-        const minSim = cpKind === 'body' ? 0.34 : 0.25;
+        const minSim = cpKind === 'body' ? 0.28 : 0.24;
         if (sim < minSim) continue;
         cands.push({ ci: cp.idx, ti: tp.idx, sim });
       }
