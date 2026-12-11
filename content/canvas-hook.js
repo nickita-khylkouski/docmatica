@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.5.2';
+  const HOOK_VERSION = '3.5.3';
   if (window.__DOCMATICA_HOOK_V34__) return;
   window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
@@ -1031,7 +1031,9 @@
           for (const r of cl.runs) {
             const prev = words[words.length - 1];
             const gap = prev ? r.x - (prev.x + prev.w) : Infinity;
-            const stitchThresh = Math.min(2.0, Math.max(1.2, (r.fontSize || 15) * 0.11));
+            const baseStitch = Math.min(2.0, Math.max(1.2, (r.fontSize || 15) * 0.11));
+            const isHyphenJoin = prev && (prev.text.endsWith('-') || r.text.startsWith('-'));
+            const stitchThresh = isHyphenJoin ? Math.max(baseStitch, (r.fontSize || 15) * 0.24) : baseStitch;
             if (prev && gap <= stitchThresh) {
               prev.text += r.text;
               const right = Math.max(prev.x + prev.w, r.x + r.w);

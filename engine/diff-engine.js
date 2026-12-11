@@ -1326,11 +1326,13 @@
       alignedEndJ = fullRes.alignedEndJ;
     }
 
-    // Reconcile single target tokens wrapped by Google Docs across a line break without a space
+    // Reconcile single target tokens wrapped by Google Docs across a line break OR split right after a hyphen ("metal-" + "box" == "metal-box")
     for (let k = 0; k < n - 1; k++) {
       if (wordStates[k] !== 'wrong' || wordStates[k + 1] !== 'wrong') continue;
-      if (!canvasWords[k].fl || !canvasWords[k + 1].fl || canvasWords[k].fl === canvasWords[k + 1].fl) continue;
-      const maxSpan = (k + 2 < n && wordStates[k + 2] === 'wrong' && canvasWords[k + 2].fl && canvasWords[k + 2].fl !== canvasWords[k + 1].fl) ? 3 : 2;
+      const isCrossLine = Boolean(canvasWords[k].fl && canvasWords[k + 1].fl && canvasWords[k].fl !== canvasWords[k + 1].fl);
+      const isHyphenSplit = canvasWords[k].text.endsWith('-') || canvasWords[k + 1].text.startsWith('-');
+      if (!isCrossLine && !isHyphenSplit) continue;
+      const maxSpan = (k + 2 < n && wordStates[k + 2] === 'wrong' && ((canvasWords[k + 2].fl && canvasWords[k + 2].fl !== canvasWords[k + 1].fl) || canvasWords[k + 1].text.endsWith('-'))) ? 3 : 2;
       let reconciled = false;
       for (let spanLen = maxSpan; spanLen >= 2 && !reconciled; spanLen--) {
         let joined = '';

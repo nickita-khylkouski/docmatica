@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.5.2';
+  const VERSION = '3.5.3';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -3102,60 +3102,6 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Track per-line right edge of expanded pills so adjacent edits on the same line NEVER collide!
-    const linePillRightByRow = new Map();
-    const drawExpandedPill = (anchorX, baseYTop, label, isOrange) => {
-      if (!label) return;
-      const pFont = '600 10.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
-      const maxPageRight = w - 12;
-      const rowKey = Math.round(baseYTop / 14);
-      const prevRight = linePillRightByRow.get(rowKey) ?? 8;
-      let px = Math.max(prevRight + 4, anchorX - 6);
-      const availW = Math.max(44, maxPageRight - px);
-      let txt = label;
-      let tw = measureTextCached(pFont, txt);
-      if (tw + 10 > availW) {
-        // Fit cleanly to the page right margin without overflowing off-page
-        let lo = 1, hi = txt.length;
-        while (lo < hi) {
-          const mid = (lo + hi + 1) >> 1;
-          if (measureTextCached(pFont, txt.slice(0, mid) + '…') + 10 <= availW) lo = mid;
-          else hi = mid - 1;
-        }
-        txt = txt.slice(0, Math.max(1, lo)) + '…';
-        tw = measureTextCached(pFont, txt);
-      }
-      const pw = Math.ceil(tw + 10);
-      const ph = 14;
-      const py = Math.max(2, baseYTop - 13);
-      if (px + pw > maxPageRight) px = Math.max(prevRight + 3, maxPageRight - pw);
-      linePillRightByRow.set(rowKey, px + pw);
-
-      // Subtle connector tick from pill bottom to exact anchor point when nudged right
-      if (Math.abs(px + 6 - anchorX) > 4) {
-        ctx.save();
-        ctx.strokeStyle = isOrange ? 'rgba(234, 88, 12, 0.55)' : 'rgba(22, 163, 74, 0.55)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(anchorX, baseYTop);
-        ctx.lineTo(Math.min(px + pw - 4, Math.max(px + 4, anchorX)), py + ph);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      drawRoundedRectPath(ctx, px, py, pw, ph, 3);
-      ctx.fillStyle = isOrange ? '#fff7ed' : '#f0fdf4';
-      ctx.fill();
-      ctx.strokeStyle = isOrange ? 'rgba(234, 88, 12, 0.72)' : 'rgba(22, 163, 74, 0.72)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = isOrange ? '#c2410c' : '#15803d';
-      ctx.font = pFont;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(txt, px + 5, py + ph * 0.5 + 0.5);
-    };
-
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       let ox = 0;
@@ -3200,22 +3146,18 @@
           ctx.stroke();
           ctx.restore();
 
-          // Orange › pip at top-right (in Expanded mode, render full orange replacement pill above!)
+          // Orange › pip at top-right (hidden when expanded)
           if (it.showPip && !it.expanded) {
-            if (it.expandedLabel) {
-              drawExpandedPill(x + 2, y, it.expandedLabel, true);
-            } else {
-              const px = x + it.w - 7;
-              const py = y - 9;
-              drawRoundedRectPath(ctx, px, py, 12, 12, 2.5);
-              ctx.fillStyle = it.hovered ? '#c2410c' : '#ea580c';
-              ctx.fill();
-              ctx.fillStyle = '#ffffff';
-              ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillText('›', px + 6, py + 5.5);
-            }
+            const px = x + it.w - 7;
+            const py = y - 9;
+            drawRoundedRectPath(ctx, px, py, 12, 12, 2.5);
+            ctx.fillStyle = it.hovered ? '#c2410c' : '#ea580c';
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('›', px + 6, py + 5.5);
           }
         }
       } else if (it.kind === 'char-del') {
@@ -3296,26 +3238,399 @@
         if (!it.expanded) {
           ctx.fillStyle = it.hovered ? '#15803d' : '#16a34a';
           ctx.fillRect(x, y, 1.75, it.h);
-          if (it.expandedLabel) {
-            drawExpandedPill(x, y, it.expandedLabel, false);
-          } else {
-            const bx = x - 5.25;
-            const by = y - 10;
-            const sz = it.hovered ? 13 : 12;
-            const off = it.hovered ? -0.5 : 0;
-            drawRoundedRectPath(ctx, bx + off, by + off, sz, sz, 2.5);
-            ctx.fill();
-            ctx.fillStyle = '#ffffff';
-            ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('+', bx + 6, by + 6);
-          }
+          const bx = x - 5.25;
+          const by = y - 10;
+          const sz = it.hovered ? 13 : 12;
+          const off = it.hovered ? -0.5 : 0;
+          drawRoundedRectPath(ctx, bx + off, by + off, sz, sz, 2.5);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('+', bx + 6, by + 6);
         }
       }
       ctx.restore();
     }
     return c;
+  }
+
+  /**
+   * True In-Canvas Full-Page Reflow for Expanded Mode:
+   * Paints every visible paragraph directly onto the actual Google Docs page canvas in the
+   * document's exact typography (Times New Roman / font size / line pitch / margins), with ALL
+   * additions and replacements expanded inline — zero floating pills, zero overlap, zero jumping!
+   */
+  function paintExpandedCanvasPages(validPages, words, spans, bodyLeftX, toX, toY) {
+    const outCanvases = [];
+    if (!validPages.length || !words.length) return outCanvases;
+
+    // Index active (non-ignored) spans by wordStart and insert slot
+    const spanByWordStart = new Map();
+    const insertsBySlot = new Map();
+    for (const sp of spans) {
+      if (sp.type === 'insert') {
+        if (!insertsBySlot.has(sp.slot)) insertsBySlot.set(sp.slot, []);
+        insertsBySlot.get(sp.slot).push(sp);
+      } else if (sp.wordStart >= 0) {
+        if (!spanByWordStart.has(sp.wordStart)) spanByWordStart.set(sp.wordStart, []);
+        spanByWordStart.get(sp.wordStart).push(sp);
+      }
+    }
+
+    const scopeInsWords = (sp) => {
+      if (!sp.insertTokens || !sp.insertTokens.length) return sp.insertWords || [];
+      const firstPara = typeof sp.insertTokens[0] === 'object' ? sp.insertTokens[0].paraIdx : -1;
+      const out = [];
+      for (let k = 0; k < sp.insertTokens.length; k++) {
+        const tk = sp.insertTokens[k];
+        if (k > 0 && typeof tk === 'object' && tk.isParaStart && tk.paraIdx !== firstPara) break;
+        out.push(typeof tk === 'string' ? tk : tk.raw);
+      }
+      return out.length ? out : (sp.insertWords || []);
+    };
+
+    // Group word indices by pageUid
+    const wordsByPage = new Map();
+    for (let wi = 0; wi < words.length; wi++) {
+      const uid = words[wi].fl.page.uid;
+      if (!wordsByPage.has(uid)) wordsByPage.set(uid, []);
+      wordsByPage.get(uid).push(wi);
+    }
+
+    for (const vp of validPages) {
+      const uid = vp.page.uid;
+      const pageRect = vp.rect;
+      const wIndices = wordsByPage.get(uid);
+      if (!wIndices || !wIndices.length) continue;
+
+      const pitch = vp.page.linePitch || 32;
+      const leftMargin = Math.max(48, bodyLeftX || 96);
+      const rightMargin = Math.max(leftMargin + 220, pageRect.width - leftMargin + 4);
+
+      // Partition page's words into visual paragraphs
+      const paras = [];
+      let curPara = null;
+      for (const wi of wIndices) {
+        const w = words[wi];
+        const fl = w.fl;
+        const prevFl = curPara ? curPara.lastFl : null;
+        const isNewLine = !prevFl || fl !== prevFl;
+        const bigGap = prevFl && (fl.line.baseY - prevFl.line.baseY > pitch * 1.38);
+        const indentedNewLine = isNewLine && prevFl && fl.line.x > leftMargin + 18 && prevFl.line.x <= leftMargin + 14;
+        if (!curPara || bigGap || indentedNewLine) {
+          curPara = {
+            firstFl: fl,
+            lastFl: fl,
+            startBaseY: fl.line.baseY,
+            firstLineX: fl.line.x,
+            domFont: fl.line.font || '16px "Times New Roman", Times, serif',
+            fontSize: fl.line.fontSize || 16,
+            wordIndices: [wi]
+          };
+          paras.push(curPara);
+        } else {
+          curPara.lastFl = fl;
+          curPara.wordIndices.push(wi);
+        }
+      }
+
+      // Build flat inline reflow token stream per paragraph & lay out wrapped lines
+      const drawCommands = [];
+      let minTopY = Infinity;
+      let maxBottomY = 0;
+      let cursorBaseY = 0;
+
+      for (let pi = 0; pi < paras.length; pi++) {
+        const para = paras[pi];
+        const fz = para.fontSize || 16;
+        const domFont = para.domFont;
+        const spaceW = Math.max(3.5, measureTextCached(domFont, ' '));
+        const paraStartY = pi === 0
+          ? para.startBaseY
+          : Math.max(para.startBaseY, cursorBaseY + Math.max(pitch * 1.15, fz * 1.9));
+        minTopY = Math.min(minTopY, paraStartY - fz * 1.15, para.firstFl.line.baseY - fz * 1.15);
+
+        // Flatten words + active spans into inline tokens
+        const toks = [];
+        const pushInsertsAt = (slot) => {
+          const list = insertsBySlot.get(slot);
+          if (!list) return;
+          for (const isp of list) {
+            const ws = scopeInsWords(isp);
+            for (const tw of ws) {
+              toks.push({ kind: 'ins', text: tw, font: domFont, noSpace: false });
+            }
+          }
+        };
+
+        const pWords = para.wordIndices;
+        pushInsertsAt(pWords[0]);
+        let idxPos = 0;
+        while (idxPos < pWords.length) {
+          const wi = pWords[idxPos];
+          const w = words[wi];
+          const wFont = w.font || domFont;
+          const wSpans = spanByWordStart.get(wi);
+          if (wSpans && wSpans.length) {
+            const sp = wSpans[0];
+            if (sp.type === 'delete') {
+              while (idxPos < pWords.length && pWords[idxPos] <= sp.wordEnd) {
+                const dw = words[pWords[idxPos]];
+                toks.push({ kind: 'del', text: dw.text, font: dw.font || domFont, noSpace: false });
+                idxPos++;
+              }
+              pushInsertsAt(pWords[idxPos - 1] + 1);
+              continue;
+            }
+            if (sp.type === 'replace') {
+              while (idxPos < pWords.length && pWords[idxPos] <= sp.wordEnd) {
+                const rw = words[pWords[idxPos]];
+                toks.push({ kind: 'rep-old', text: rw.text, font: rw.font || domFont, noSpace: false });
+                idxPos++;
+              }
+              const repNew = scopeInsWords(sp);
+              for (const nw of repNew) {
+                toks.push({ kind: 'rep-new', text: nw, font: domFont, noSpace: false });
+              }
+              pushInsertsAt(pWords[idxPos - 1] + 1);
+              continue;
+            }
+            if (sp.type === 'chardiff') {
+              toks.push({ kind: 'chardiff', text: w.text, charOps: sp.charOps || [], font: wFont, noSpace: false });
+              idxPos++;
+              pushInsertsAt(wi + 1);
+              continue;
+            }
+            if (sp.type === 'suffix') {
+              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
+              const sfx0 = sp.insertWords[0] || '';
+              if (sfx0) toks.push({ kind: 'ins', text: sfx0, font: wFont, noSpace: true });
+              for (let k = 1; k < sp.insertWords.length; k++) {
+                toks.push({ kind: 'ins', text: sp.insertWords[k], font: domFont, noSpace: false });
+              }
+              idxPos++;
+              pushInsertsAt(wi + 1);
+              continue;
+            }
+            if (sp.type === 'join' && idxPos + 1 < pWords.length) {
+              const nw = words[pWords[idxPos + 1]];
+              toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
+              toks.push({ kind: 'ins', text: '-', font: wFont, noSpace: true });
+              toks.push({ kind: 'doc', text: nw.text, font: nw.font || domFont, noSpace: true });
+              const nextSpans = spanByWordStart.get(pWords[idxPos + 1]);
+              const nextSfx = nextSpans && nextSpans.find(s => s.type === 'suffix');
+              if (nextSfx) {
+                const sfx0 = nextSfx.insertWords[0] || '';
+                if (sfx0) toks.push({ kind: 'ins', text: sfx0, font: nw.font || domFont, noSpace: true });
+                for (let k = 1; k < nextSfx.insertWords.length; k++) {
+                  toks.push({ kind: 'ins', text: nextSfx.insertWords[k], font: domFont, noSpace: false });
+                }
+              }
+              idxPos += 2;
+              pushInsertsAt(pWords[idxPos - 1] + 1);
+              continue;
+            }
+          }
+          toks.push({ kind: 'doc', text: w.text, font: wFont, noSpace: false });
+          idxPos++;
+          pushInsertsAt(wi + 1);
+        }
+
+        // Measure and wrap tokens onto lines using exact document geometry
+        let cx = para.firstLineX;
+        let cy = paraStartY;
+        let firstOnLine = true;
+        for (let ti = 0; ti < toks.length; ti++) {
+          const tk = toks[ti];
+          let tw = 0;
+          if (tk.kind === 'chardiff') {
+            // Measure expanded char-diff width
+            let segPos = 0;
+            for (const op of tk.charOps) {
+              if (op.op === 'ins') {
+                if (op.at > segPos) tw += measureTextCached(tk.font, tk.text.slice(segPos, op.at));
+                tw += measureTextCached(tk.font, op.text);
+                segPos = op.at;
+              } else if (op.op === 'del') {
+                if (op.start > segPos) tw += measureTextCached(tk.font, tk.text.slice(segPos, op.start));
+                tw += measureTextCached(tk.font, tk.text.slice(op.start, op.end));
+                segPos = op.end;
+              } else if (op.op === 'rep') {
+                if (op.start > segPos) tw += measureTextCached(tk.font, tk.text.slice(segPos, op.start));
+                tw += measureTextCached(tk.font, tk.text.slice(op.start, op.end));
+                tw += measureTextCached(tk.font, op.insText || '');
+                segPos = op.end;
+              }
+            }
+            if (segPos < tk.text.length) tw += measureTextCached(tk.font, tk.text.slice(segPos));
+          } else {
+            tw = measureTextCached(tk.font, tk.text);
+          }
+          const gap = (firstOnLine || tk.noSpace) ? 0 : spaceW;
+          if (!firstOnLine && cx + gap + tw > rightMargin) {
+            cx = leftMargin;
+            cy += pitch;
+            firstOnLine = true;
+          }
+          const drawX = cx + (firstOnLine || tk.noSpace ? 0 : spaceW);
+          drawCommands.push({ tk, x: drawX, baseY: cy, w: tw, fz });
+          cx = drawX + tw;
+          firstOnLine = false;
+        }
+        cursorBaseY = cy;
+        maxBottomY = Math.max(maxBottomY, cy + fz * 0.55, para.lastFl.line.baseY + fz * 0.55);
+      }
+
+      const c = getOrCreateMarksCanvas(uid);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.max(1, Math.round(pageRect.width));
+      const h = Math.max(Math.round(pageRect.height), Math.ceil(maxBottomY + 24));
+      const tw = Math.round(w * dpr);
+      const th = Math.round(h * dpr);
+      if (c.width !== tw || c.height !== th) {
+        c.width = tw;
+        c.height = th;
+      }
+      c.style.left = `${toX(pageRect.left)}px`;
+      c.style.top = `${toY(pageRect.top)}px`;
+      c.style.width = `${w}px`;
+      c.style.height = `${h}px`;
+
+      const ctx = c.getContext('2d');
+      if (!ctx) continue;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // Clean white paper mask strictly over the reflowed body band (preserves page edges & headers!)
+      const maskTop = Math.max(0, Math.floor(minTopY - 4));
+      const maskH = Math.max(0, Math.ceil(maxBottomY - maskTop + 12));
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.max(0, leftMargin - 14), maskTop, Math.min(w, rightMargin - leftMargin + 36), maskH);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+
+      for (const cmd of drawCommands) {
+        const { tk, x, baseY, w: tokW, fz } = cmd;
+        const boxY = baseY - Math.round(fz * 0.86);
+        const boxH = Math.round(fz * 1.12);
+        ctx.font = tk.font;
+
+        if (tk.kind === 'doc') {
+          ctx.fillStyle = '#000000';
+          ctx.fillText(tk.text, x, baseY);
+        } else if (tk.kind === 'del') {
+          drawRoundedRectPath(ctx, x - 1, boxY, tokW + 2, boxH, 2.5);
+          ctx.fillStyle = 'rgba(220, 38, 38, 0.13)';
+          ctx.fill();
+          ctx.fillStyle = '#111111';
+          ctx.fillText(tk.text, x, baseY);
+          ctx.fillStyle = 'rgba(220, 38, 38, 0.85)';
+          ctx.fillRect(x - 1, boxY + boxH * 0.54, tokW + 2, 1.65);
+        } else if (tk.kind === 'rep-old') {
+          drawRoundedRectPath(ctx, x - 1, boxY, tokW + 2, boxH, 2.5);
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.13)';
+          ctx.fill();
+          ctx.fillStyle = '#111111';
+          ctx.fillText(tk.text, x, baseY);
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.85)';
+          ctx.fillRect(x - 1, boxY + boxH * 0.54, tokW + 2, 1.65);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(234, 88, 12, 0.58)';
+          ctx.lineWidth = 1.35;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(x, boxY + boxH - 0.5);
+          ctx.lineTo(x + tokW, boxY + boxH - 0.5);
+          ctx.stroke();
+          ctx.restore();
+        } else if (tk.kind === 'rep-new') {
+          drawRoundedRectPath(ctx, x - 1, boxY, tokW + 2, boxH, 2.5);
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.12)';
+          ctx.fill();
+          ctx.fillStyle = '#c2410c';
+          ctx.fillText(tk.text, x, baseY);
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.65)';
+          ctx.fillRect(x, boxY + boxH - 1.4, tokW, 1.4);
+        } else if (tk.kind === 'ins') {
+          drawRoundedRectPath(ctx, x - 1, boxY, tokW + 2, boxH, 2.5);
+          ctx.fillStyle = 'rgba(22, 163, 74, 0.13)';
+          ctx.fill();
+          ctx.fillStyle = '#15803d';
+          ctx.fillText(tk.text, x, baseY);
+          ctx.fillStyle = 'rgba(22, 163, 74, 0.62)';
+          ctx.fillRect(x, boxY + boxH - 1.4, tokW, 1.4);
+        } else if (tk.kind === 'chardiff') {
+          let sx = x;
+          let segPos = 0;
+          const paintPlain = (str) => {
+            if (!str) return;
+            ctx.fillStyle = '#000000';
+            ctx.fillText(str, sx, baseY);
+            sx += measureTextCached(tk.font, str);
+          };
+          for (const op of tk.charOps) {
+            if (op.op === 'ins') {
+              paintPlain(tk.text.slice(segPos, op.at));
+              const sw = measureTextCached(tk.font, op.text);
+              drawRoundedRectPath(ctx, sx - 0.5, boxY, sw + 1, boxH, 2);
+              ctx.fillStyle = 'rgba(22, 163, 74, 0.16)';
+              ctx.fill();
+              ctx.fillStyle = '#15803d';
+              ctx.fillText(op.text, sx, baseY);
+              ctx.fillStyle = 'rgba(22, 163, 74, 0.72)';
+              ctx.fillRect(sx, boxY + boxH - 1.4, sw, 1.4);
+              sx += sw;
+              segPos = op.at;
+            } else if (op.op === 'del') {
+              paintPlain(tk.text.slice(segPos, op.start));
+              const ds = tk.text.slice(op.start, op.end);
+              const sw = measureTextCached(tk.font, ds);
+              drawRoundedRectPath(ctx, sx - 0.5, boxY, sw + 1, boxH, 2);
+              ctx.fillStyle = 'rgba(220, 38, 38, 0.16)';
+              ctx.fill();
+              ctx.fillStyle = '#111111';
+              ctx.fillText(ds, sx, baseY);
+              ctx.fillStyle = 'rgba(220, 38, 38, 0.90)';
+              ctx.fillRect(sx - 0.5, boxY + boxH * 0.54, sw + 1, 1.7);
+              sx += sw;
+              segPos = op.end;
+            } else if (op.op === 'rep') {
+              paintPlain(tk.text.slice(segPos, op.start));
+              const ds = tk.text.slice(op.start, op.end);
+              const dsw = measureTextCached(tk.font, ds);
+              drawRoundedRectPath(ctx, sx - 0.5, boxY, dsw + 1, boxH, 2);
+              ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
+              ctx.fill();
+              ctx.fillStyle = '#111111';
+              ctx.fillText(ds, sx, baseY);
+              ctx.fillStyle = 'rgba(234, 88, 12, 0.90)';
+              ctx.fillRect(sx - 0.5, boxY + boxH * 0.54, dsw + 1, 1.7);
+              sx += dsw;
+              const is = op.insText || '';
+              if (is) {
+                const isw = measureTextCached(tk.font, is);
+                drawRoundedRectPath(ctx, sx - 0.5, boxY, isw + 1, boxH, 2);
+                ctx.fillStyle = 'rgba(234, 88, 12, 0.15)';
+                ctx.fill();
+                ctx.fillStyle = '#c2410c';
+                ctx.fillText(is, sx, baseY);
+                ctx.fillStyle = 'rgba(234, 88, 12, 0.72)';
+                ctx.fillRect(sx, boxY + boxH - 1.4, isw, 1.4);
+                sx += isw;
+              }
+              segPos = op.end;
+            }
+          }
+          paintPlain(tk.text.slice(segPos));
+        }
+      }
+
+      outCanvases.push(c);
+    }
+    return outCanvases;
   }
 
   function repaintActivePageMarks(progress, toX, toY) {
@@ -3707,6 +4022,71 @@
     }
 
     const liveChildren = [];
+
+    // EXPANDED MODE: render true in-canvas inline reflow of ALL edits on every visible page at once!
+    // Looks 100% like the real Google Doc (same font, spacing, margins) with all additions & replacements
+    // expanded inline and ZERO hover/cursor jumping ever.
+    if (isExpandedMode) {
+      stopExpansionAnim();
+      state.activeLayout = null;
+      state.animCanvasEl = null;
+      state.animKey = null;
+      state.animProgress = 0;
+      state.animTarget = 0;
+      const expandedCanvases = paintExpandedCanvasPages(validPages, words, spans, bodyLeftX, toX, toY);
+      for (const ec of expandedCanvases) liveChildren.push(ec);
+
+      // Still show left-margin Ignore button when text is selected!
+      const selRects = getSelectionRects();
+      if (selRects.length > 0 && spans.length > 0) {
+        const selSpans = findSpansInSelection(spans, words, selRects);
+        if (selSpans.length > 0) {
+          const firstSel = selRects[0];
+          let selPageRect = validPages[0]?.rect;
+          for (const vp of validPages) {
+            if (firstSel.top >= vp.rect.top - 20 && firstSel.top <= vp.rect.bottom + 20) {
+              selPageRect = vp.rect;
+              break;
+            }
+          }
+          if (selPageRect) {
+            const btn = document.createElement('button');
+            btn.className = 'dm-ignore-btn';
+            btn.type = 'button';
+            btn.textContent = selSpans.length > 1 ? `Ignore (${selSpans.length})` : 'Ignore';
+            btn.title = 'Ignore all highlighted schematic changes in your selection';
+            btn.style.left = `${toX(selPageRect.left + 12)}px`;
+            btn.style.top = `${toY(Math.max(selPageRect.top + 8, firstSel.top - 2))}px`;
+            btn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+            btn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              let added = 0;
+              for (const sp of selSpans) {
+                const sig = makeIgnoreSig(sp, words);
+                if (sig && !state.ignoredSigs.has(sig)) { state.ignoredSigs.add(sig); added++; }
+              }
+              if (added > 0) {
+                Storage.set(STORAGE_KEY_IGNORED, [...state.ignoredSigs]);
+                showToast(`Ignored ${added} change${added > 1 ? 's' : ''} ✓`);
+                renderLiveEdit();
+              }
+            });
+            liveChildren.push(btn);
+          }
+        }
+      }
+
+      activeLiveLayer.replaceChildren(...liveChildren);
+      if (anchor) {
+        $liveLayer.innerHTML = '';
+        lastRenderedLayoutSig = getMountedCanvasSignature(anchor);
+      } else if ($scrollLive) {
+        $scrollLive.innerHTML = '';
+      }
+      recordPerfSample('renderSamples', performance.now() - renderT0);
+      return;
+    }
 
     // Inline filling countdown ring beside caret when Pace is holding the next reveal
     if (paceBeat && !activeLayout && paceBeat.caretPos) {
