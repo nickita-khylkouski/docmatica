@@ -25,10 +25,11 @@ DocMatica projects a live, read-only target blueprint directly onto Google Docs�
 - **Scroll-Anchored at 120Hz & Multi-Account Ready:**
   - Overlays mount inside `.kix-appview-editor` (`#docmatica-scroll-host`) so fast scrolling tracks on the GPU compositor thread with zero drift.
   - Full support for both `/document/d/...` and multi-account `/document/u/<n>/d/...` URLs (including per-doc blueprint storage and popup controls) with triple-fallback MAIN-world hook injection (`world: "MAIN"` + `content/hook-loader.js` + `background.js` `chrome.scripting` fallback).
-- **Three Instant View Modes (`Alt+V`):**
+- **Three Instant View Modes (`Alt+V`) + One-Click Dismiss (`×` / `Tools → Diagram`):**
   - **Edit** — Pixel-locked tracing & in-canvas reflow overlay directly over your real Google Doc.
   - **Preview** — Clean 100% opaque paper view showing matched words in solid black ink and remaining edits in shaded graphite, synced live as you type.
   - **Off** — Hides the overlay cleanly in one keypress.
+  - **Dismiss to Tools Menu (`×`)** — Click `×` on the floating toolbar to hide both the toolbar and overlay completely (persisted per document); reopen anytime from Google Docs’ **Tools → Diagram** menu item right under **Linked objects**.
 - **Smart Navigation & Feedback:**
   - **`Next` (`Alt+N`)** jumps straight to the next unfinished edit and pulses a hairline focus frame around it.
   - **Smart Move Detection (`Moves`)** detects relocated paragraphs so you can cut-and-paste instead of retyping.

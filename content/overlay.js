@@ -35,6 +35,7 @@
 
   const DOC_ID = getDocId();
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
+  const STORAGE_KEY_HIDDEN = `docmatica_hidden_${DOC_ID}`;
 
   const Storage = {
     async get(key) {
@@ -60,6 +61,8 @@
 
   const state = {
     viewMode: 'live',       // 'live' | 'updated' | 'real'
+    lastActiveViewMode: 'live',
+    isHidden: false,
     showAllTags: false,
     targetText: '',
     modelText: '',
@@ -494,6 +497,31 @@
       z-index: 30;
       user-select: none;
     }
+    #dm-bar.dm-hidden {
+      display: none;
+    }
+    .dm-hide-btn {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      color: var(--dm-muted);
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .dm-hide-btn:hover {
+      background: var(--dm-paper-subtle);
+      border-color: var(--dm-rule-light);
+      color: #000000;
+    }
     .dm-mark {
       width: 16px;
       height: 16px;
@@ -750,6 +778,8 @@
       <button class="dm-pill-btn" id="dm-hints-btn" title="Show inline tags above edits">Tags</button>
       <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
       <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
+      <div class="dm-div"></div>
+      <button class="dm-hide-btn" id="dm-hide-btn" title="Hide toolbar &amp; overlay (reopen via Tools → Diagram)" aria-label="Hide">&times;</button>
     </div>
     <div id="dm-moves-pop"></div>
     <div id="dm-modal-root"></div>
@@ -769,6 +799,8 @@
   const $movesPop = shadow.getElementById('dm-moves-pop');
   const $modalRoot = shadow.getElementById('dm-modal-root');
   const $toast = shadow.getElementById('dm-toast');
+  const $bar = shadow.getElementById('dm-bar');
+  const $hideBtn = shadow.getElementById('dm-hide-btn');
   const measureCanvas = document.createElement('canvas');
   measureCanvas.dataset.docmaticaInternal = '1';
   const measureCtx = measureCanvas.getContext('2d');
@@ -1722,7 +1754,7 @@
 
   function handleMouseHover() {
     $hoverRoot.innerHTML = '';
-    if (state.viewMode !== 'live' || state.isMouseDown || hasActiveTextSelection()) return;
+    if (state.isHidden || state.viewMode !== 'live' || state.isMouseDown || hasActiveTextSelection()) return;
     if (!state.hoverTargets.length && !state.activeLayout) return;
 
     const anchor = ensureScrollAnchor();
@@ -1877,7 +1909,7 @@
     state.hoverTargets = [];
     state.visibleEdits = [];
     state.animBindings = [];
-    if (state.viewMode !== 'live' || !state.targetText) {
+    if (state.isHidden || state.viewMode !== 'live' || !state.targetText) {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
       return;
@@ -3257,6 +3289,12 @@
   }
 
   function renderCurrentMode() {
+    if (state.isHidden) {
+      clearLiveLayers();
+      $hoverRoot.innerHTML = '';
+      hideUpdatedSheets();
+      return;
+    }
     if (state.viewMode === 'live') {
       hideUpdatedSheets();
       renderLiveEdit();
@@ -3273,9 +3311,201 @@
 
   function setViewMode(mode) {
     state.viewMode = mode;
+    if (mode !== 'real') state.lastActiveViewMode = mode;
     shadow.querySelectorAll('#dm-view-seg button').forEach(b => b.classList.toggle('on', b.dataset.v === mode));
-    if (mode === 'live') requestCanvasSnapshot();
+    if (!state.isHidden && mode === 'live') requestCanvasSnapshot();
     renderCurrentMode();
+  }
+
+  function setHidden(hidden, persist = true) {
+    const nextHidden = Boolean(hidden);
+    if (nextHidden && !state.isHidden && state.viewMode !== 'real') {
+      state.lastActiveViewMode = state.viewMode;
+    }
+    state.isHidden = nextHidden;
+    if ($bar) $bar.classList.toggle('dm-hidden', nextHidden);
+    if (nextHidden) {
+      $movesPop.classList.remove('open');
+      $modalRoot.innerHTML = '';
+      $toast.classList.remove('show');
+      state.activeHoverKey = null;
+      state.activeHoverKind = null;
+      if (state.hoverLeaveTimer) {
+        clearTimeout(state.hoverLeaveTimer);
+        state.hoverLeaveTimer = null;
+      }
+      clearLiveLayers();
+      $hoverRoot.innerHTML = '';
+      hideUpdatedSheets();
+    } else {
+      const restoreMode = state.viewMode === 'real' ? (state.lastActiveViewMode || 'live') : state.viewMode;
+      setViewMode(restoreMode);
+    }
+    if (persist) {
+      Storage.set(STORAGE_KEY_HIDDEN, nextHidden);
+    }
+  }
+
+  /**
+   * Inject a native-styled "Diagram" item directly under "Linked objects" inside Google Docs'
+   * Tools dropdown menu so the user can hide the floating toolbar (`×`) and reopen it cleanly.
+   */
+  function closeDocsToolsMenu(menuEl) {
+    try {
+      const esc = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true
+      });
+      (menuEl || document).dispatchEvent(esc);
+      document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true
+      }));
+    } catch (_) {}
+    setTimeout(() => {
+      try {
+        if (menuEl && getComputedStyle(menuEl).display !== 'none') {
+          menuEl.style.display = 'none';
+          const toolsBtn = document.getElementById('docs-tools-menu');
+          if (toolsBtn) {
+            toolsBtn.classList.remove('goog-control-open', 'goog-control-hover', 'goog-control-active');
+            toolsBtn.setAttribute('aria-expanded', 'false');
+          }
+        }
+      } catch (_) {}
+    }, 30);
+  }
+
+  function findLinkedObjectsMenuItem() {
+    const candidates = document.querySelectorAll('.goog-menu [role="menuitem"], .goog-menuitem');
+    for (const el of candidates) {
+      if (el.dataset && el.dataset.docmaticaToolsEntry === '1') continue;
+      const labelEl = el.querySelector('.goog-menuitem-label') || el;
+      const txt = (labelEl.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/^linked objects$/i.test(txt)) return el;
+    }
+    return null;
+  }
+
+  function ensureToolsDiagramMenuItem() {
+    const linkedItem = findLinkedObjectsMenuItem();
+    if (!linkedItem || !linkedItem.parentElement) return false;
+    const menuEl = linkedItem.parentElement;
+    if (menuEl.querySelector('[data-docmatica-tools-entry="1"]')) return true;
+
+    const item = linkedItem.cloneNode(true);
+    item.removeAttribute('id');
+    item.removeAttribute('aria-activedescendant');
+    item.removeAttribute('aria-selected');
+    item.classList.remove('goog-menuitem-highlight', 'goog-menuitem-hover', 'goog-menuitem-disabled');
+    item.dataset.docmaticaToolsEntry = '1';
+    item.setAttribute('role', 'menuitem');
+
+    const accelEl = item.querySelector('.goog-menuitem-accel');
+    if (accelEl) accelEl.remove();
+
+    const labelEl = item.querySelector('.goog-menuitem-label');
+    if (labelEl) {
+      labelEl.textContent = 'Diagram';
+    } else {
+      const contentEl = item.querySelector('.goog-menuitem-content') || item;
+      contentEl.textContent = 'Diagram';
+    }
+
+    const iconWrap = item.querySelector('.goog-menuitem-icon');
+    if (iconWrap) {
+      const inkColor = labelEl ? getComputedStyle(labelEl).color : '#444746';
+      iconWrap.innerHTML = '';
+      iconWrap.style.display = 'inline-flex';
+      iconWrap.style.alignItems = 'center';
+      iconWrap.style.justifyContent = 'center';
+      iconWrap.style.color = inkColor || '#444746';
+      iconWrap.innerHTML =
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.82;vertical-align:middle;" aria-hidden="true">' +
+        '<rect x="3.5" y="3.5" width="7" height="5.5" rx="1"/>' +
+        '<rect x="13.5" y="15" width="7" height="5.5" rx="1"/>' +
+        '<rect x="3.5" y="15" width="7" height="5.5" rx="1"/>' +
+        '<path d="M7 9v6M7 12h10v3"/>' +
+        '</svg>';
+    }
+
+    item.addEventListener('mouseenter', () => {
+      menuEl.querySelectorAll('.goog-menuitem-highlight').forEach(el => {
+        if (el !== item) el.classList.remove('goog-menuitem-highlight');
+      });
+      item.classList.add('goog-menuitem-highlight');
+    });
+    item.addEventListener('mouseleave', () => {
+      item.classList.remove('goog-menuitem-highlight');
+    });
+
+    let lastTriggerTs = 0;
+    const activate = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastTriggerTs < 250) return;
+      lastTriggerTs = now;
+      item.classList.remove('goog-menuitem-highlight');
+      closeDocsToolsMenu(menuEl);
+      setHidden(!state.isHidden);
+    };
+    item.addEventListener('mouseup', activate);
+    item.addEventListener('click', activate);
+    item.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    linkedItem.insertAdjacentElement('afterend', item);
+    return true;
+  }
+
+  function bindToolsMenuObserver() {
+    const scheduleInject = () => {
+      ensureToolsDiagramMenuItem();
+      requestAnimationFrame(ensureToolsDiagramMenuItem);
+      setTimeout(ensureToolsDiagramMenuItem, 50);
+      setTimeout(ensureToolsDiagramMenuItem, 160);
+    };
+    scheduleInject();
+    const bindToolsBtn = () => {
+      const toolsBtn = document.getElementById('docs-tools-menu');
+      if (toolsBtn && !toolsBtn.dataset.dmToolsBound) {
+        toolsBtn.dataset.dmToolsBound = '1';
+        toolsBtn.addEventListener('mousedown', scheduleInject, true);
+        toolsBtn.addEventListener('mouseover', scheduleInject, true);
+        toolsBtn.addEventListener('click', scheduleInject, true);
+      }
+      const menubar = document.getElementById('docs-menubar');
+      if (menubar && !menubar.dataset.dmMenubarBound) {
+        menubar.dataset.dmMenubarBound = '1';
+        menubar.addEventListener('mousedown', scheduleInject, true);
+        menubar.addEventListener('click', scheduleInject, true);
+      }
+    };
+    bindToolsBtn();
+    setInterval(bindToolsBtn, 1500);
+
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      let pending = false;
+      new MutationObserver(() => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          ensureToolsDiagramMenuItem();
+        });
+      }).observe(document.body, { childList: true });
+    }
   }
 
   function openBlueprintModal() {
@@ -3327,8 +3557,10 @@
   });
   $movesBtn.addEventListener('click', () => $movesPop.classList.toggle('open'));
   shadow.getElementById('dm-bp-btn').addEventListener('click', openBlueprintModal);
+  $hideBtn.addEventListener('click', () => setHidden(true));
 
   window.addEventListener('keydown', (e) => {
+    if (state.isHidden) return;
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       state.lastKeystrokeTs = Date.now();
       state.cursorCollapseByPointer = false;
@@ -3433,6 +3665,7 @@
   });
   let scrollSettleTimer = null;
   function onEditorScroll() {
+    if (state.isHidden) return;
     if (state.activeHoverKey) {
       if (state.hoverLeaveTimer) {
         clearTimeout(state.hoverLeaveTimer);
@@ -3513,9 +3746,14 @@
       chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg) return;
         if (msg.type === 'DOCMATICA_TOGGLE') {
-          const next = state.viewMode === 'real' ? 'live' : 'real';
-          setViewMode(next);
-          sendResponse({ visible: next !== 'real' });
+          if (state.isHidden) {
+            setHidden(false);
+            sendResponse({ visible: true });
+          } else {
+            const next = state.viewMode === 'real' ? 'live' : 'real';
+            setViewMode(next);
+            sendResponse({ visible: next !== 'real' });
+          }
         } else if (msg.type === 'DOCMATICA_LOAD_PRESET') {
           const preset = Defaults?.presets?.[0];
           if (preset) {
@@ -3523,6 +3761,7 @@
             state.didAutoRepaint = false;
             Storage.set(STORAGE_KEY_BP, preset.text);
             rebuildFullBlueprint();
+            if (state.isHidden) setHidden(false);
             requestCanvasSnapshot();
             renderCurrentMode();
             sendResponse({ totalSteps: state.fullBlueprint?.stats?.missing || 0 });
@@ -3532,6 +3771,7 @@
           state.didAutoRepaint = false;
           Storage.set(STORAGE_KEY_BP, msg.text);
           rebuildFullBlueprint();
+          if (state.isHidden) setHidden(false);
           requestCanvasSnapshot();
           renderCurrentMode();
           sendResponse({ totalSteps: state.fullBlueprint?.stats?.missing || 0 });
@@ -3541,8 +3781,15 @@
   } catch (_) {}
 
   (async function boot() {
-    const savedBp = await Storage.get(STORAGE_KEY_BP);
+    bindToolsMenuObserver();
+    const [savedBp, savedHidden] = await Promise.all([
+      Storage.get(STORAGE_KEY_BP),
+      Storage.get(STORAGE_KEY_HIDDEN)
+    ]);
     if (savedBp) state.targetText = savedBp;
+    if (savedHidden === true) {
+      setHidden(true, false);
+    }
     rebuildFullBlueprint();
     renderCurrentMode();
 
