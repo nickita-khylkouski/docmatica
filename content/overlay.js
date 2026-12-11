@@ -3350,99 +3350,244 @@
    * Inject a native-styled "Diagram" item directly under "Linked objects" inside Google Docs'
    * Tools dropdown menu so the user can hide the floating toolbar (`×`) and reopen it cleanly.
    */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const MENU_LABEL_SKIP_SEL =
+    '.goog-menuitem-mnemonic-separator, .goog-menuitem-accel, .goog-submenu-arrow, .goog-menuitem-icon, .docs-icon, .docs-new-badge, .docs-action-badge, svg';
+
+  function createDiagramIconSvg() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.9');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.style.opacity = '0.92';
+    svg.style.verticalAlign = 'middle';
+    const rects = [
+      { x: '3.5', y: '3.5', width: '7', height: '5.5', rx: '1' },
+      { x: '13.5', y: '15', width: '7', height: '5.5', rx: '1' },
+      { x: '3.5', y: '15', width: '7', height: '5.5', rx: '1' }
+    ];
+    for (const r of rects) {
+      const rect = document.createElementNS(SVG_NS, 'rect');
+      rect.setAttribute('x', r.x);
+      rect.setAttribute('y', r.y);
+      rect.setAttribute('width', r.width);
+      rect.setAttribute('height', r.height);
+      rect.setAttribute('rx', r.rx);
+      svg.appendChild(rect);
+    }
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M7 9v6M7 12h10v3');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function extractCleanText(node, skipSel) {
+    let out = '';
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        out += child.textContent || '';
+      } else if (child.nodeType === Node.ELEMENT_NODE && !child.matches(skipSel)) {
+        out += extractCleanText(child, skipSel);
+      }
+    }
+    return out;
+  }
+
+  function getMenuItemCleanLabel(el) {
+    const labelEl = el.querySelector('.goog-menuitem-label') || el.querySelector('.goog-menuitem-content') || el;
+    return extractCleanText(labelEl, MENU_LABEL_SKIP_SEL)
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s*\([a-z0-9]+\)\s*$/i, '')
+      .trim();
+  }
+
+  function matchesMenuItemName(el, nameRegex) {
+    const clean = getMenuItemCleanLabel(el);
+    if (nameRegex.test(clean)) return true;
+    const labelEl = el.querySelector('.goog-menuitem-label');
+    const aria = ((labelEl && labelEl.getAttribute('aria-label')) || el.getAttribute('aria-label') || '')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!aria) return false;
+    const strippedAria = aria.replace(/\s+[a-z0-9]$/i, '').trim();
+    return nameRegex.test(aria) || nameRegex.test(strippedAria);
+  }
+
   function closeDocsToolsMenu(menuEl) {
     try {
-      const esc = new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        keyCode: 27,
-        which: 27,
-        bubbles: true,
-        cancelable: true
-      });
-      (menuEl || document).dispatchEvent(esc);
-      document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        keyCode: 27,
-        which: 27,
-        bubbles: true,
-        cancelable: true
-      }));
+      const fireEsc = (target) => {
+        if (!target) return;
+        target.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true
+        }));
+      };
+      fireEsc(menuEl);
+      fireEsc(document.activeElement);
+      fireEsc(document);
     } catch (_) {}
     setTimeout(() => {
       try {
         if (menuEl && getComputedStyle(menuEl).display !== 'none') {
-          menuEl.style.display = 'none';
-          const toolsBtn = document.getElementById('docs-tools-menu');
-          if (toolsBtn) {
-            toolsBtn.classList.remove('goog-control-open', 'goog-control-hover', 'goog-control-active');
-            toolsBtn.setAttribute('aria-expanded', 'false');
+          const backdrop = document.getElementById('docs-editor') || document.body;
+          if (backdrop) {
+            backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            backdrop.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
           }
         }
       } catch (_) {}
+      setTimeout(() => {
+        try {
+          if (menuEl && getComputedStyle(menuEl).display !== 'none') {
+            menuEl.style.display = 'none';
+            const toolsBtn = document.getElementById('docs-tools-menu');
+            if (toolsBtn) {
+              toolsBtn.classList.remove('goog-control-open', 'goog-control-hover', 'goog-control-active', 'docs-menu-button-open-below');
+              toolsBtn.setAttribute('aria-expanded', 'false');
+            }
+          }
+        } catch (_) {}
+      }, 25);
     }, 30);
   }
 
-  function findLinkedObjectsMenuItem() {
-    const candidates = document.querySelectorAll('.goog-menu [role="menuitem"], .goog-menuitem');
-    for (const el of candidates) {
-      if (el.dataset && el.dataset.docmaticaToolsEntry === '1') continue;
-      const labelEl = el.querySelector('.goog-menuitem-label') || el;
-      const txt = (labelEl.textContent || '').replace(/\s+/g, ' ').trim();
-      if (/^linked objects$/i.test(txt)) return el;
+  function findToolsAnchorInMenu(menuEl) {
+    const items = [...menuEl.querySelectorAll(':scope > [role="menuitem"], :scope > .goog-menuitem')].filter(
+      el => !(el.dataset && el.dataset.docmaticaToolsEntry === '1')
+    );
+    if (!items.length) return null;
+
+    // Prefer inserting right after "Linked objects"
+    for (const el of items) {
+      if (matchesMenuItemName(el, /^linked objects$/i)) {
+        return { anchor: el, position: 'afterend' };
+      }
+    }
+
+    // Confirm this really is the Tools menu before using fallback anchors
+    let toolsSignatureHits = 0;
+    let lineNumbersEl = null;
+    let dictionaryEl = null;
+    let wordCountEl = null;
+    for (const el of items) {
+      if (matchesMenuItemName(el, /^line numbers$/i)) { lineNumbersEl = el; toolsSignatureHits++; }
+      else if (matchesMenuItemName(el, /^dictionary$/i)) { dictionaryEl = el; toolsSignatureHits++; }
+      else if (matchesMenuItemName(el, /^word count$/i)) { wordCountEl = el; toolsSignatureHits++; }
+      else if (matchesMenuItemName(el, /^(spelling and grammar|translate document|voice typing|preferences|compare documents)$/i)) {
+        toolsSignatureHits++;
+      }
+    }
+    const toolsBtn = document.getElementById('docs-tools-menu');
+    const isActiveToolsPrimary =
+      menuEl.classList.contains('shell-primary-menu') &&
+      getComputedStyle(menuEl).display !== 'none' &&
+      toolsBtn &&
+      (toolsBtn.getAttribute('aria-expanded') === 'true' || toolsBtn.classList.contains('goog-control-open'));
+
+    if (toolsSignatureHits >= 2 || isActiveToolsPrimary) {
+      if (lineNumbersEl) return { anchor: lineNumbersEl, position: 'afterend' };
+      if (dictionaryEl) return { anchor: dictionaryEl, position: 'beforebegin' };
+      if (wordCountEl) return { anchor: wordCountEl, position: 'afterend' };
     }
     return null;
   }
 
-  function ensureToolsDiagramMenuItem() {
-    const linkedItem = findLinkedObjectsMenuItem();
-    if (!linkedItem || !linkedItem.parentElement) return false;
-    const menuEl = linkedItem.parentElement;
-    if (menuEl.querySelector('[data-docmatica-tools-entry="1"]')) return true;
+  function enforceDiagramItemVisible(item) {
+    if (!item) return;
+    item.style.removeProperty('display');
+    item.style.removeProperty('visibility');
+    item.setAttribute('aria-hidden', 'false');
+    item.setAttribute('aria-disabled', 'false');
+    item.classList.remove('goog-menuitem-disabled');
+  }
 
-    const item = linkedItem.cloneNode(true);
+  function ensureDiagramInMenu(menuEl) {
+    if (!menuEl) return false;
+    const found = findToolsAnchorInMenu(menuEl);
+    if (!found) return false;
+    const { anchor, position } = found;
+
+    const existing = menuEl.querySelector('[data-docmatica-tools-entry="1"]');
+    if (existing) {
+      enforceDiagramItemVisible(existing);
+      if (position === 'afterend' && anchor.nextElementSibling !== existing) {
+        anchor.insertAdjacentElement('afterend', existing);
+      } else if (position === 'beforebegin' && anchor.previousElementSibling !== existing) {
+        anchor.insertAdjacentElement('beforebegin', existing);
+      }
+      return true;
+    }
+
+    const item = anchor.cloneNode(true);
     item.removeAttribute('id');
     item.removeAttribute('aria-activedescendant');
     item.removeAttribute('aria-selected');
-    item.classList.remove('goog-menuitem-highlight', 'goog-menuitem-hover', 'goog-menuitem-disabled');
+    item.classList.remove(
+      'goog-menuitem-highlight',
+      'goog-menuitem-hover',
+      'goog-menuitem-disabled',
+      'goog-menuitem-selected',
+      'goog-option-selected'
+    );
+    enforceDiagramItemVisible(item);
     item.dataset.docmaticaToolsEntry = '1';
     item.setAttribute('role', 'menuitem');
+    item.setAttribute('aria-label', 'Diagram');
 
-    const accelEl = item.querySelector('.goog-menuitem-accel');
-    if (accelEl) accelEl.remove();
+    item.querySelectorAll('.goog-menuitem-accel, .docs-new-badge, .docs-action-badge, .goog-submenu-arrow').forEach(el => el.remove());
 
     const labelEl = item.querySelector('.goog-menuitem-label');
     if (labelEl) {
       labelEl.textContent = 'Diagram';
+      labelEl.setAttribute('aria-label', 'Diagram');
     } else {
       const contentEl = item.querySelector('.goog-menuitem-content') || item;
-      contentEl.textContent = 'Diagram';
+      const preservedIcon = contentEl.querySelector('.goog-menuitem-icon, .docs-icon, [class*="menuitem-icon"]');
+      const newLabel = document.createElement('span');
+      newLabel.className = 'goog-menuitem-label';
+      newLabel.setAttribute('aria-label', 'Diagram');
+      newLabel.textContent = 'Diagram';
+      if (preservedIcon) {
+        contentEl.replaceChildren(preservedIcon, newLabel);
+      } else {
+        contentEl.replaceChildren(newLabel);
+      }
     }
 
-    const iconWrap = item.querySelector('.goog-menuitem-icon');
+    const iconWrap = item.querySelector('.goog-menuitem-icon, .docs-icon, [class*="menuitem-icon"]');
     if (iconWrap) {
-      const inkColor = labelEl ? getComputedStyle(labelEl).color : '#444746';
-      iconWrap.innerHTML = '';
+      const activeLabel = item.querySelector('.goog-menuitem-label');
+      const rawInk = activeLabel ? getComputedStyle(activeLabel).color : '';
+      const inkColor = rawInk && rawInk !== 'rgba(0, 0, 0, 0)' ? rawInk : '#444746';
+      iconWrap.replaceChildren(createDiagramIconSvg());
+      iconWrap.style.backgroundImage = 'none';
       iconWrap.style.display = 'inline-flex';
       iconWrap.style.alignItems = 'center';
       iconWrap.style.justifyContent = 'center';
-      iconWrap.style.color = inkColor || '#444746';
-      iconWrap.innerHTML =
-        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.82;vertical-align:middle;" aria-hidden="true">' +
-        '<rect x="3.5" y="3.5" width="7" height="5.5" rx="1"/>' +
-        '<rect x="13.5" y="15" width="7" height="5.5" rx="1"/>' +
-        '<rect x="3.5" y="15" width="7" height="5.5" rx="1"/>' +
-        '<path d="M7 9v6M7 12h10v3"/>' +
-        '</svg>';
+      iconWrap.style.overflow = 'visible';
+      iconWrap.style.color = inkColor;
     }
 
-    item.addEventListener('mouseenter', () => {
+    const highlight = () => {
       menuEl.querySelectorAll('.goog-menuitem-highlight').forEach(el => {
         if (el !== item) el.classList.remove('goog-menuitem-highlight');
       });
       item.classList.add('goog-menuitem-highlight');
-    });
+    };
+    item.addEventListener('mouseenter', highlight);
+    item.addEventListener('mousemove', highlight);
     item.addEventListener('mouseleave', () => {
       item.classList.remove('goog-menuitem-highlight');
     });
@@ -3465,8 +3610,43 @@
       e.stopPropagation();
     });
 
-    linkedItem.insertAdjacentElement('afterend', item);
+    anchor.insertAdjacentElement(position, item);
     return true;
+  }
+
+  const watchedMenus = new WeakSet();
+  let menuObserver = null;
+
+  function watchMenuElement(menuEl) {
+    if (!menuEl || watchedMenus.has(menuEl) || typeof MutationObserver === 'undefined') return;
+    watchedMenus.add(menuEl);
+    if (!menuObserver) {
+      menuObserver = new MutationObserver((records) => {
+        const touched = new Set();
+        for (const r of records) {
+          const target = r.target && r.target.nodeType === Node.ELEMENT_NODE ? r.target : null;
+          if (target) touched.add(target);
+        }
+        for (const m of touched) {
+          ensureDiagramInMenu(m);
+        }
+      });
+    }
+    menuObserver.observe(menuEl, {
+      attributes: true,
+      attributeFilter: ['style', 'class', 'aria-hidden'],
+      childList: true
+    });
+  }
+
+  function ensureToolsDiagramMenuItem() {
+    let injectedAny = false;
+    const menus = document.querySelectorAll('.goog-menu, [role="menu"]');
+    for (const menuEl of menus) {
+      watchMenuElement(menuEl);
+      if (ensureDiagramInMenu(menuEl)) injectedAny = true;
+    }
+    return injectedAny;
   }
 
   function bindToolsMenuObserver() {
@@ -3474,20 +3654,31 @@
       ensureToolsDiagramMenuItem();
       requestAnimationFrame(ensureToolsDiagramMenuItem);
       setTimeout(ensureToolsDiagramMenuItem, 50);
-      setTimeout(ensureToolsDiagramMenuItem, 160);
+      setTimeout(ensureToolsDiagramMenuItem, 180);
+      setTimeout(ensureToolsDiagramMenuItem, 420);
     };
     scheduleInject();
+
     const bindToolsBtn = () => {
+      ensureToolsDiagramMenuItem();
       const toolsBtn = document.getElementById('docs-tools-menu');
       if (toolsBtn && !toolsBtn.dataset.dmToolsBound) {
         toolsBtn.dataset.dmToolsBound = '1';
+        toolsBtn.addEventListener('pointerdown', scheduleInject, true);
         toolsBtn.addEventListener('mousedown', scheduleInject, true);
         toolsBtn.addEventListener('mouseover', scheduleInject, true);
         toolsBtn.addEventListener('click', scheduleInject, true);
+        if (typeof MutationObserver !== 'undefined') {
+          new MutationObserver(scheduleInject).observe(toolsBtn, {
+            attributes: true,
+            attributeFilter: ['aria-expanded', 'class']
+          });
+        }
       }
       const menubar = document.getElementById('docs-menubar');
       if (menubar && !menubar.dataset.dmMenubarBound) {
         menubar.dataset.dmMenubarBound = '1';
+        menubar.addEventListener('pointerdown', scheduleInject, true);
         menubar.addEventListener('mousedown', scheduleInject, true);
         menubar.addEventListener('click', scheduleInject, true);
       }
@@ -3497,8 +3688,18 @@
 
     if (typeof MutationObserver !== 'undefined' && document.body) {
       let pending = false;
-      new MutationObserver(() => {
-        if (pending) return;
+      new MutationObserver((records) => {
+        let sawMenu = false;
+        for (const r of records) {
+          for (const n of r.addedNodes) {
+            if (n.nodeType === Node.ELEMENT_NODE && (n.matches('.goog-menu, [role="menu"]') || (n.querySelector && n.querySelector('.goog-menu, [role="menu"]')))) {
+              sawMenu = true;
+              break;
+            }
+          }
+          if (sawMenu) break;
+        }
+        if (!sawMenu || pending) return;
         pending = true;
         requestAnimationFrame(() => {
           pending = false;
