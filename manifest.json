@@ -1,10 +1,19 @@
 {
   "manifest_version": 3,
   "name": "DocMatica — Blueprint Overlay for Google Docs",
-  "version": "3.0.0",
-  "description": "Litematica-style schematic overlay for Google Docs: highlights where to move, remove, edit, and insert text with smart move detection and speed-optimized edit order.",
-  "permissions": ["storage", "activeTab"],
+  "version": "3.1.0",
+  "description": "Litematica-style schematic overlay for Google Docs with zero-regex stream alignment, live in-canvas reflow expansion, and smart move detection.",
+  "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": ["https://docs.google.com/document/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["content/canvas-hook.js"],
+      "matches": ["https://docs.google.com/*"]
+    }
+  ],
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -20,13 +29,28 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://docs.google.com/document/d/*", "https://docs.google.com/document/u/*/d/*"],
+      "matches": [
+        "https://docs.google.com/document/d/*",
+        "https://docs.google.com/document/u/*/d/*"
+      ],
       "js": ["content/canvas-hook.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://docs.google.com/document/d/*", "https://docs.google.com/document/u/*/d/*"],
+      "matches": [
+        "https://docs.google.com/document/d/*",
+        "https://docs.google.com/document/u/*/d/*"
+      ],
+      "js": ["content/hook-loader.js"],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://docs.google.com/document/d/*",
+        "https://docs.google.com/document/u/*/d/*"
+      ],
       "js": [
         "engine/diff-engine.js",
         "content/default-blueprint.js",

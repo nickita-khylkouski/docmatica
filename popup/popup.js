@@ -9,7 +9,7 @@
 
   async function sendToActiveDoc(payload) {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || !tab.url || !tab.url.includes('docs.google.com/document/d/')) {
+    if (!tab || !tab.url || !/docs\.google\.com\/document\/(?:u\/\d+\/)?d\//.test(tab.url)) {
       setStatus('Open a Google Doc tab first!', true);
       return null;
     }
