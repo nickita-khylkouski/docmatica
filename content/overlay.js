@@ -27,7 +27,7 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.7';
+  const VERSION = '3.6.8';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
   const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
@@ -5008,6 +5008,56 @@
     }
   }
 
+  function buildIgnoredFilteredAlignment(stream) {
+    const { words, alignment, spans } = stream;
+    const ignoredWordIdxSet = new Set();
+    const ignoredTargetIdxSet = new Set();
+    if (!state.ignoredSigs || state.ignoredSigs.size === 0 || !spans || spans.length === 0) {
+      return { effAlignment: alignment, ignoredWordIdxSet, ignoredTargetIdxSet };
+    }
+    let anyIgnored = false;
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      if (!isSpanIgnored(sp, words)) continue;
+      anyIgnored = true;
+      if (sp.wordStart >= 0 && sp.wordEnd >= sp.wordStart) {
+        for (let w = sp.wordStart; w <= sp.wordEnd; w++) {
+          ignoredWordIdxSet.add(w);
+        }
+      }
+      if (sp.insertTokens && sp.insertTokens.length > 0) {
+        for (let k = 0; k < sp.insertTokens.length; k++) {
+          const tk = sp.insertTokens[k];
+          if (tk && tk.idx !== undefined) ignoredTargetIdxSet.add(tk.idx);
+        }
+      }
+    }
+    if (!anyIgnored) {
+      return { effAlignment: alignment, ignoredWordIdxSet, ignoredTargetIdxSet };
+    }
+    const effWordStates = alignment.wordStates.slice();
+    for (const w of ignoredWordIdxSet) {
+      if (w >= 0 && w < effWordStates.length) effWordStates[w] = 'matched';
+    }
+    const effSlotGhosts = alignment.slotGhosts.map((arr) => {
+      if (!arr || arr.length === 0) return arr;
+      let changed = false;
+      for (let k = 0; k < arr.length; k++) {
+        if (arr[k] && arr[k].idx !== undefined && ignoredTargetIdxSet.has(arr[k].idx)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return arr;
+      return arr.filter(tk => !(tk && tk.idx !== undefined && ignoredTargetIdxSet.has(tk.idx)));
+    });
+    return {
+      effAlignment: { ...alignment, wordStates: effWordStates, slotGhosts: effSlotGhosts },
+      ignoredWordIdxSet,
+      ignoredTargetIdxSet
+    };
+  }
+
   function computeCursorGhost(stream, edRect) {
     if (hasActiveTextSelection()) return null;
 
@@ -5025,7 +5075,8 @@
     const cRect = caretEl.getBoundingClientRect();
     if (!cRect || cRect.height < 6 || cRect.top < edRect.top || cRect.top > edRect.bottom) return null;
 
-    const { words, bodyLines, targetTokens, alignment, missingGaps, allowLeadSkip, allowTrailSkip } = stream;
+    const { words, bodyLines, targetTokens, missingGaps, allowLeadSkip, allowTrailSkip } = stream;
+    const { effAlignment: alignment, ignoredWordIdxSet, ignoredTargetIdxSet } = buildIgnoredFilteredAlignment(stream);
     const cursorMidY = cRect.top + cRect.height / 2;
 
     // 1. Find the visible text line matching the caret's vertical center
@@ -5055,6 +5106,7 @@
           const caretLocalX = cRect.left - pageRect.left;
           const gapBaseY = (cRect.top - pageRect.top) + cRect.height * 0.80;
           const gapTokens = targetTokens.slice(gap.targetPara.tokenStart, gap.targetPara.tokenEnd);
+          if (gapTokens.length > 0 && gapTokens.every(tk => tk && ignoredTargetIdxSet.has(tk.idx))) continue;
           return {
             mode: 'inline',
             paraIdx: gap.targetPara.idx,
@@ -5186,9 +5238,9 @@
       }
     }
 
-    // If caret sits strictly inside an ALREADY MATCHED word (e.g. "emoti|onally"), never paint
+    // If caret sits strictly inside an ALREADY MATCHED or IGNORED word (e.g. "emoti|onally"), never paint
     // the following slot's ghost text on top of the right half of that word!
-    if (splitWordIdx >= 0 && alignment.wordStates[splitWordIdx] === 'matched') {
+    if (splitWordIdx >= 0 && (alignment.wordStates[splitWordIdx] === 'matched' || ignoredWordIdxSet.has(splitWordIdx))) {
       return null;
     }
 
@@ -5383,6 +5435,7 @@
       if (
         splitWordIdx < 0 &&
         ghost.replaceEndWordIdx >= 0 &&
+        !ignoredWordIdxSet.has(ghost.replaceEndWordIdx) &&
         ghost.rawGhostWords &&
         ghost.rawGhostWords.length > 0 &&
         words[ghost.replaceEndWordIdx]
@@ -6211,7 +6264,7 @@
     $modalRoot.innerHTML = `
       <div class="dm-modal-bg" id="dm-modal-bg">
         <div class="dm-modal">
-          <h2>Target blueprint</h2>
+          <h2>Target blueprint <span style="font-size:11px;font-weight:400;color:#737373;margin-left:4px;">v${VERSION}</span></h2>
           <p>Paste your target draft below to project a live tracing overlay onto this document. Stored locally per document.</p>
           <textarea id="dm-modal-ta" placeholder="Paste your revised draft here...">${escapeHtml(state.targetText)}</textarea>
           <div class="dm-modal-btns">
@@ -6235,10 +6288,13 @@
     const doApply = async () => {
       const txt = ta.value.trim();
       if (!txt) return;
+      const changed = txt !== state.targetText;
       state.targetText = txt;
       state.didAutoRepaint = false;
-      state.ignoredSigs.clear();
-      await Storage.set(STORAGE_KEY_IGNORED, []);
+      if (changed) {
+        state.ignoredSigs.clear();
+        await Storage.set(STORAGE_KEY_IGNORED, []);
+      }
       await Storage.set(STORAGE_KEY_BP, txt);
       closeBlueprintModal();
       rebuildFullBlueprint();
