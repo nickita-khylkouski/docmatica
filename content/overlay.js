@@ -522,15 +522,6 @@
       border-color: var(--dm-rule-light);
       color: #000000;
     }
-    .dm-mark {
-      width: 16px;
-      height: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      color: #000000;
-    }
     .dm-div {
       width: 1px;
       height: 14px;
@@ -756,13 +747,6 @@
     <div id="dm-fx-layer"></div>
     <div id="dm-hover-root"></div>
     <div id="dm-bar">
-      <div class="dm-mark" title="DocMatica">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-          <rect x="1" y="1" width="12" height="12" rx="1.5" stroke="currentColor" stroke-width="1.25"/>
-          <line x1="1" y1="5.5" x2="13" y2="5.5" stroke="currentColor" stroke-width="1"/>
-          <line x1="5.5" y1="5.5" x2="5.5" y2="13" stroke="currentColor" stroke-width="1"/>
-        </svg>
-      </div>
       <div class="dm-seg" id="dm-view-seg">
         <button data-v="live" class="on" title="Live schematic overlay (Alt+V)">Edit</button>
         <button data-v="updated" title="Clean paper preview of target draft (Alt+V)">Preview</button>
