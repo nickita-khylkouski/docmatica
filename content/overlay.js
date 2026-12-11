@@ -1,12 +1,10 @@
 /**
- * DocMatica v3.4 — Clean Litematica-Style Schematic Overlay, In-Canvas Reflow & Reflective Pacing
+ * DocMatica — Clean Litematica-Style Schematic Overlay & In-Canvas Reflow
  *
  * Designed from first principles for calm, effortless human revision on Google Docs:
  *  - Zero-regex anchor-split stream-DP alignment (< 2-5ms) + Canvas-rendered static marks layer
  *  - True in-canvas reflow expansion on hover & typing with multiply blitting (zero glyph clipping)
  *  - Character-level surgical diffs (green added letters + red deleted letters) & pure additive prefixes
- *  - Revision-first Reflective Pacing with slower cadence and clockwise-filling countdown circle
- *  - Session Activity Logger (`Logs` toggle + `Copy`) for agent debugging
  *  - Hidden/off by default on doc load — open anytime via Google Docs Tools → Diagram
  *
  * Strictly read-only on Google Docs — never mutates your document or hijacks your keyboard.
@@ -27,15 +25,14 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.8';
+  const VERSION = '3.6.9';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
-  const STORAGE_KEY_PACE = `docmatica_pace_${DOC_ID}`;
   const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
   const STORAGE_KEY_IGNORED = `docmatica_ignored_${DOC_ID}`;
 
   // Dual-layer per-doc persistence: mirrors to docs.google.com window.localStorage AND chrome.storage.local
-  // so blueprints, ignored edits, Pace & Flex settings survive extension uninstall / reinstall!
+  // so blueprints, ignored edits, and Flex settings survive extension uninstall / reinstall!
   const Storage = {
     async get(key) {
       let extVal;
@@ -118,45 +115,6 @@
       dpSamples: [],
       renderSamples: [],
       paintSamples: []
-    },
-    logs: {
-      enabled: false,
-      startTs: 0,
-      entries: [],
-      lastCaretSig: '',
-      lastWordsArr: [],
-      lastSpanCount: -1
-    },
-    pace: {
-      enabled: true,
-      horizonParaIdx: -1,
-      horizonStartTokenIdx: -1,
-      horizonEndTokenIdx: -1,
-      horizonBoundaryKind: 'clause',
-      pauseUntilTs: 0,
-      pauseDurationMs: 0,
-      pauseKind: '',
-      pauseLabel: '',
-      pauseFromTokenIdx: -1,
-      pauseTimer: null,
-      pauseRaf: null,
-      rereadParaIdx: -1,
-      rereadParaLabel: '',
-      rereadUntilTs: 0,
-      rereadDurationMs: 0,
-      rereadTimer: null,
-      prevParaDoneSet: new Set(),
-      paraWasIncompleteSet: new Set(),
-      keystrokeTimes: [],
-      burstStartTs: 0,
-      lastTypingTs: 0,
-      cadenceState: 'idle',
-      activeRingProgress: null,
-      activeRingSec: null,
-      activeBeat: null,
-      prevMatchedTotal: -1,
-      revisedSincePause: 0,
-      lastActiveEditKey: ''
     }
   };
 
@@ -165,52 +123,6 @@
     if (!arr) return;
     arr.push(ms);
     if (arr.length > 60) arr.shift();
-  }
-
-  function avgMax(arr) {
-    if (!arr || !arr.length) return { avg: 0, max: 0 };
-    let sum = 0, mx = 0;
-    for (let i = 0; i < arr.length; i++) {
-      sum += arr[i];
-      if (arr[i] > mx) mx = arr[i];
-    }
-    return { avg: sum / arr.length, max: mx };
-  }
-
-  function formatRelTs(ms) {
-    const totalMs = Math.max(0, Math.round(ms));
-    const min = Math.floor(totalMs / 60000);
-    const sec = Math.floor((totalMs % 60000) / 1000);
-    const rem = totalMs % 1000;
-    return `+${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(rem).padStart(3, '0')}`;
-  }
-
-  function logEvent(kind, detail) {
-    if (!state.logs.enabled) return;
-    const now = Date.now();
-    if (!state.logs.startTs) state.logs.startTs = now;
-    state.logs.entries.push({
-      rel: formatRelTs(now - state.logs.startTs),
-      kind,
-      detail: String(detail || '')
-    });
-    if (state.logs.entries.length > 1200) {
-      state.logs.entries.splice(0, 200);
-    }
-    updateLogsButtonUi();
-  }
-
-  function buildAgentLogText() {
-    const dp = avgMax(state.perf.dpSamples);
-    const ren = avgMax(state.perf.renderSamples);
-    const pnt = avgMax(state.perf.paintSamples);
-    const header = [
-      `# DocMatica Session Log (v${VERSION})`,
-      `# doc=${DOC_ID} | mode=${state.viewMode} | flex=${state.semanticLenient ? 'ON' : 'OFF'} | pace=${state.pace.enabled ? 'ON' : 'OFF'} | pages=${state.pages.length} | events=${state.logs.entries.length}`,
-      `# perf: dp=${dp.avg.toFixed(2)}ms(max ${dp.max.toFixed(1)}ms) render=${ren.avg.toFixed(2)}ms(max ${ren.max.toFixed(1)}ms) paint=${pnt.avg.toFixed(2)}ms(max ${pnt.max.toFixed(1)}ms)`
-    ];
-    const lines = state.logs.entries.map(e => `[${e.rel}] ${e.kind} | ${e.detail}`);
-    return header.concat(lines).join('\n');
   }
 
   function sendToMain(type) {
@@ -357,59 +269,6 @@
       position: fixed;
       pointer-events: none;
       z-index: 1;
-    }
-
-    /* Toolbar mini filling ring inside Pace button */
-    .dm-tb-ring {
-      width: 13px;
-      height: 13px;
-      transform: rotate(-90deg);
-      flex-shrink: 0;
-      display: none;
-    }
-    .dm-tb-ring.show {
-      display: inline-block;
-    }
-    .dm-tb-ring .dm-ring-track {
-      fill: none;
-      stroke: rgba(255, 255, 255, 0.25);
-      stroke-width: 2.2;
-    }
-    .dm-tb-ring .dm-ring-arc {
-      fill: none;
-      stroke: #4ade80;
-      stroke-width: 2.2;
-      stroke-linecap: round;
-    }
-    .dm-pill-btn:not(.active) .dm-tb-ring .dm-ring-track {
-      stroke: #e4e4df;
-    }
-    .dm-pill-btn:not(.active) .dm-tb-ring .dm-ring-arc {
-      stroke: #18181b;
-    }
-    .dm-logs-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #c4c4be;
-      display: inline-block;
-      margin-right: 4px;
-      vertical-align: middle;
-    }
-    .dm-pill-btn.active .dm-logs-dot {
-      background: #ef4444;
-      box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
-    }
-    .dm-pill-btn.logs-copy-btn {
-      border-color: var(--dm-rule);
-      color: var(--dm-ink);
-      background: var(--dm-paper-subtle);
-      font-size: 11px;
-      padding: 3px 7px;
-    }
-    .dm-pill-btn.logs-copy-btn:hover {
-      border-color: #000000;
-      background: #ffffff;
     }
 
     /* Quiet ink completion confirmation */
@@ -843,191 +702,6 @@
     }
     #dm-toast.show { opacity: 1; }
 
-    /* === REFLECTIVE PACING: CADENCE DOT, INLINE THINKING RING & REREAD CHECKPOINT === */
-    @keyframes dm-breathe {
-      0%, 100% { transform: scale(0.90); opacity: 0.72; }
-      50%      { transform: scale(1.12); opacity: 1; }
-    }
-    .dm-pill-btn.pace-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 8px 3px 6px;
-    }
-    .dm-cadence-dot {
-      width: 6.5px;
-      height: 6.5px;
-      border-radius: 50%;
-      flex-shrink: 0;
-      background: #737370;
-      transition: background 240ms ease, box-shadow 240ms ease, opacity 240ms ease;
-    }
-    .dm-cadence-dot.off {
-      background: #c4c4be;
-      opacity: 0.7;
-      animation: none;
-    }
-    .dm-cadence-dot.idle {
-      background: #737370;
-      animation: dm-breathe 3.8s ease-in-out infinite;
-    }
-    .dm-cadence-dot.steady {
-      background: #16a34a;
-      box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.14);
-      animation: dm-breathe 2.4s ease-in-out infinite;
-    }
-    .dm-cadence-dot.pause {
-      background: #2563eb;
-      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
-      animation: dm-breathe 1.8s ease-in-out infinite;
-    }
-    .dm-cadence-dot.fast {
-      background: #d97706;
-      box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.20);
-      animation: dm-breathe 1.4s ease-in-out infinite;
-    }
-    .dm-pill-btn.pace-btn.active .dm-cadence-dot.idle {
-      background: #d4d4d0;
-    }
-    .dm-pill-btn.pace-btn.active .dm-cadence-dot.steady {
-      background: #4ade80;
-      box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.22);
-    }
-    .dm-pill-btn.pace-btn.active .dm-cadence-dot.pause {
-      background: #60a5fa;
-      box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.24);
-    }
-    .dm-pill-btn.pace-btn.active .dm-cadence-dot.fast {
-      background: #fbbf24;
-      box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.28);
-    }
-
-    .dm-pace-ring {
-      position: fixed;
-      height: 22px;
-      padding: 0 8px 0 4px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.96);
-      border: 1px solid var(--dm-rule);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.08);
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 11px;
-      font-weight: 500;
-      line-height: 1;
-      color: var(--dm-graphite);
-      font-variant-numeric: tabular-nums;
-      pointer-events: auto;
-      cursor: pointer;
-      user-select: none;
-      white-space: nowrap;
-      z-index: 25;
-      transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
-    }
-    .dm-pace-ring:hover {
-      border-color: #a8a8a3;
-      background: #ffffff;
-      color: #000000;
-    }
-    .dm-pace-ring svg {
-      width: 14px;
-      height: 14px;
-      transform: rotate(-90deg);
-      flex-shrink: 0;
-    }
-    .dm-pace-ring .dm-ring-track {
-      fill: none;
-      stroke: #e4e4df;
-      stroke-width: 2;
-    }
-    .dm-pace-ring .dm-ring-arc {
-      fill: none;
-      stroke: #18181b;
-      stroke-width: 2;
-      stroke-linecap: round;
-    }
-    .dm-pace-ring.is-reread .dm-ring-arc {
-      stroke: #2563eb;
-    }
-    .dm-pace-ring-sec {
-      color: var(--dm-ink);
-      font-weight: 600;
-      min-width: 16px;
-      text-align: right;
-    }
-
-    #dm-reread-pill {
-      position: fixed;
-      top: 48px;
-      left: 50%;
-      transform: translateX(-50%) translateY(-4px);
-      display: none;
-      align-items: center;
-      gap: 7px;
-      padding: 4px 6px 4px 8px;
-      background: rgba(255, 255, 255, 0.97);
-      color: var(--dm-ink);
-      border: 1px solid var(--dm-rule);
-      border-radius: 999px;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 20px rgba(0, 0, 0, 0.08);
-      font-size: 11.5px;
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-      pointer-events: auto;
-      user-select: none;
-      z-index: 29;
-      opacity: 0;
-      transition: opacity 160ms ease, transform 160ms ease;
-    }
-    #dm-reread-pill.show {
-      display: inline-flex;
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-    }
-    #dm-reread-pill svg {
-      width: 15px;
-      height: 15px;
-      transform: rotate(-90deg);
-      flex-shrink: 0;
-    }
-    #dm-reread-pill .dm-ring-track {
-      fill: none;
-      stroke: #e4e4df;
-      stroke-width: 2;
-    }
-    #dm-reread-pill .dm-ring-arc {
-      fill: none;
-      stroke: #2563eb;
-      stroke-width: 2;
-      stroke-linecap: round;
-    }
-    .dm-reread-text {
-      color: var(--dm-graphite);
-      white-space: nowrap;
-    }
-    .dm-reread-sec {
-      color: var(--dm-ink);
-      font-weight: 600;
-      min-width: 20px;
-      text-align: right;
-    }
-    .dm-reread-skip {
-      border: 1px solid var(--dm-rule-light);
-      background: var(--dm-paper-subtle);
-      color: var(--dm-graphite);
-      font-size: 10.5px;
-      font-weight: 500;
-      padding: 2px 7px;
-      border-radius: 999px;
-      cursor: pointer;
-      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-    }
-    .dm-reread-skip:hover {
-      background: var(--dm-ink);
-      color: var(--dm-paper);
-      border-color: var(--dm-ink);
-    }
   `;
 
   shadow.innerHTML = `
@@ -1044,32 +718,11 @@
         <span class="dm-pct" id="dm-pct">0%</span>
       </div>
       <div class="dm-div"></div>
-      <button class="dm-pill-btn pace-btn active" id="dm-pace-btn" title="Reflective pacing ON — Revision cadence (Alt+P)">
-        <span class="dm-cadence-dot idle" id="dm-cadence-dot"></span>
-        <svg class="dm-tb-ring" id="dm-tb-ring" viewBox="0 0 16 16" aria-hidden="true">
-          <circle class="dm-ring-track" cx="8" cy="8" r="5.5"></circle>
-          <circle class="dm-ring-arc" id="dm-tb-ring-arc" cx="8" cy="8" r="5.5" stroke-dasharray="34.558" stroke-dashoffset="34.558"></circle>
-        </svg>
-        <span id="dm-pace-lbl">Pace</span>
-      </button>
-      <button class="dm-pill-btn active" id="dm-flex-btn" title="Semantic leniency ON — allow synonyms like beneficial ≈ better (Alt+L)">Flex</button>
-      <button class="dm-pill-btn" id="dm-logs-btn" title="Record doc activity &amp; perf logs to share with an agent">
-        <span class="dm-logs-dot"></span><span>Logs</span>
-      </button>
-      <button class="dm-pill-btn logs-copy-btn" id="dm-logs-copy-btn" style="display:none" title="Copy recorded session logs to clipboard">Copy (0)</button>
+      <button class="dm-pill-btn active" id="dm-flex-btn" title="Semantic leniency ON — allow 1–3 word synonyms like beneficial ≈ better (Alt+L)">Flex</button>
       <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
       <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
       <div class="dm-div"></div>
       <button class="dm-hide-btn" id="dm-hide-btn" title="Hide toolbar &amp; overlay (reopen via Tools → Diagram)" aria-label="Hide">&times;</button>
-    </div>
-    <div id="dm-reread-pill" role="status" aria-live="polite">
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <circle class="dm-ring-track" cx="8" cy="8" r="5.5"></circle>
-        <circle class="dm-ring-arc" id="dm-reread-arc" cx="8" cy="8" r="5.5" stroke-dasharray="34.558" stroke-dashoffset="34.558"></circle>
-      </svg>
-      <span class="dm-reread-text" id="dm-reread-text">Reread paragraph · check flow</span>
-      <span class="dm-reread-sec" id="dm-reread-sec">18s</span>
-      <button class="dm-reread-skip" id="dm-reread-skip" title="Continue now (Alt+Space)">Skip</button>
     </div>
     <div id="dm-moves-pop"></div>
     <div id="dm-modal-root"></div>
@@ -1083,19 +736,7 @@
   const $updatedSheet = shadow.getElementById('dm-updated-sheet');
   const $fill = shadow.getElementById('dm-fill');
   const $pct = shadow.getElementById('dm-pct');
-  const $paceBtn = shadow.getElementById('dm-pace-btn');
-  const $paceLbl = shadow.getElementById('dm-pace-lbl');
-  const $tbRing = shadow.getElementById('dm-tb-ring');
-  const $tbRingArc = shadow.getElementById('dm-tb-ring-arc');
   const $flexBtn = shadow.getElementById('dm-flex-btn');
-  const $logsBtn = shadow.getElementById('dm-logs-btn');
-  const $logsCopyBtn = shadow.getElementById('dm-logs-copy-btn');
-  const $cadenceDot = shadow.getElementById('dm-cadence-dot');
-  const $rereadPill = shadow.getElementById('dm-reread-pill');
-  const $rereadArc = shadow.getElementById('dm-reread-arc');
-  const $rereadText = shadow.getElementById('dm-reread-text');
-  const $rereadSec = shadow.getElementById('dm-reread-sec');
-  const $rereadSkip = shadow.getElementById('dm-reread-skip');
   const $movesBtn = shadow.getElementById('dm-moves-btn');
   const $movesPop = shadow.getElementById('dm-moves-pop');
   const $modalRoot = shadow.getElementById('dm-modal-root');
@@ -1103,15 +744,6 @@
   const $bar = shadow.getElementById('dm-bar');
   const $hideBtn = shadow.getElementById('dm-hide-btn');
 
-  function updateLogsButtonUi() {
-    if ($logsBtn) $logsBtn.classList.toggle('active', state.logs.enabled);
-    if ($logsCopyBtn) {
-      const cnt = state.logs.entries.length;
-      const show = state.logs.enabled || cnt > 0;
-      $logsCopyBtn.style.display = show ? 'inline-block' : 'none';
-      $logsCopyBtn.textContent = `Copy (${cnt})`;
-    }
-  }
   const measureCanvas = document.createElement('canvas');
   measureCanvas.dataset.docmaticaInternal = '1';
   const measureCtx = measureCanvas.getContext('2d');
@@ -1145,7 +777,7 @@
   const SCROLL_CSS = CSS
     .replace(/#dm-live-layer\s*\{[\s\S]*?\}/, '#dm-scroll-live { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; }')
     .replace(/#dm-fx-layer\s*\{[\s\S]*?\}/, '#dm-scroll-fx { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: visible; pointer-events: none; z-index: 26; }')
-    .replace(/(\.dm-(?:marks-canvas|expand-canvas|done-pop|focus-ring|pace-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
+    .replace(/(\.dm-(?:marks-canvas|expand-canvas|done-pop|focus-ring)\s*\{[^}]*?)position:\s*fixed;/g, '$1position: absolute;');
 
   let scrollHost = null;
   let scrollShadow = null;
@@ -1622,656 +1254,6 @@
       }
     }
     return best;
-  }
-
-  // =========================================================================
-  // REFLECTIVE PACING ENGINE (Natural / Balanced Cadence)
-  //   1. Clause-by-clause reveal horizon (~4-8 words / natural clause)
-  //   2. Subtle inline circular thinking-pause countdown ring between phrases
-  //   3. Quiet paragraph reread checkpoint (~8-15s) after finishing a paragraph
-  //   4. Subtle breathing cadence dot in the toolbar reflecting live rhythm
-  // =========================================================================
-
-  const PACE_RING_CIRCUMFERENCE = 2 * Math.PI * 5.5; // ~34.558
-  const CLAUSE_BREAK_BEFORE = new Set([
-    'and', 'or', 'but', 'because', 'which', 'that', 'while', 'where', 'when',
-    'since', 'although', 'though', 'whereas', 'so', 'yet', 'however', 'therefore',
-    'in', 'for', 'with', 'from', 'by', 'through', 'as', 'than', 'like', 'into',
-    'without', 'despite', 'unlike', 'before', 'after', 'during', 'between'
-  ]);
-  const DANGLING_END_WORDS = new Set([
-    'a', 'an', 'the', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from',
-    'my', 'its', 'our', 'your', 'their', 'his', 'her', 'this', 'that', 'these',
-    'those', 'and', 'or', 'but', 'as', 'is', 'are', 'was', 'were', 'be'
-  ]);
-
-  function pickClauseHorizon(tokens) {
-    const n = tokens ? tokens.length : 0;
-    if (n <= 0) return { endPos: -1, boundaryKind: 'phrase' };
-    if (n <= 5) {
-      const last = tokens[n - 1];
-      const lastRaw = typeof last === 'string' ? last : (last.raw || '');
-      const isSent = (typeof last === 'object' && last.endsSent) || /[.!?]["')\]]*$/.test(lastRaw);
-      return { endPos: n - 1, boundaryKind: isSent ? 'sentence' : 'clause' };
-    }
-
-    const maxScan = Math.min(n - 1, 9);
-    for (let i = 0; i <= maxScan; i++) {
-      const tk = tokens[i];
-      const raw = typeof tk === 'string' ? tk : (tk.raw || '');
-      const isSent = (typeof tk === 'object' && tk.endsSent) || /[.!?]["')\]]*$/.test(raw);
-      if (isSent && (i >= 1 || n === 1)) {
-        return { endPos: i, boundaryKind: 'sentence' };
-      }
-      if (/[,;:]["')\]]*$/.test(raw) && i >= 2) {
-        if (n - 1 - i <= 2) {
-          const tailRaw = typeof tokens[n - 1] === 'string' ? tokens[n - 1] : (tokens[n - 1].raw || '');
-          return { endPos: n - 1, boundaryKind: /[.!?]["')\]]*$/.test(tailRaw) ? 'sentence' : 'clause' };
-        }
-        return { endPos: i, boundaryKind: 'clause' };
-      }
-    }
-
-    // No explicit punctuation within 10 words: break cleanly before a natural connector (words 4..8)
-    for (let i = 4; i <= Math.min(n - 2, 8); i++) {
-      const tk = tokens[i];
-      const loose = typeof tk === 'object' && tk.loose
-        ? tk.loose
-        : String(tk || '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
-      if (CLAUSE_BREAK_BEFORE.has(loose)) {
-        let endPos = i - 1;
-        if (n - 1 - endPos <= 2) endPos = n - 1;
-        return { endPos, boundaryKind: 'phrase' };
-      }
-    }
-
-    // Deterministic gentle variance (5..7 words) anchored on first token idx so re-renders never jitter
-    const seed = typeof tokens[0] === 'object' && typeof tokens[0].idx === 'number' ? tokens[0].idx : 0;
-    let endPos = Math.min(n - 1, 5 + (Math.abs(seed * 7 + 3) % 3));
-    const endLoose = typeof tokens[endPos] === 'object' && tokens[endPos].loose
-      ? tokens[endPos].loose
-      : String(tokens[endPos] || '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
-    if (DANGLING_END_WORDS.has(endLoose) && endPos + 1 < n) {
-      endPos += 1;
-    }
-    if (n - 1 - endPos <= 2) endPos = n - 1;
-    const endRaw = typeof tokens[endPos] === 'string' ? tokens[endPos] : (tokens[endPos].raw || '');
-    return { endPos, boundaryKind: /[.!?]["')\]]*$/.test(endRaw) ? 'sentence' : 'phrase' };
-  }
-
-  function computePauseDurationMs(boundaryKind, cadenceState) {
-    let base, jitter;
-    if (boundaryKind === 'sentence') {
-      base = 11000;
-      jitter = 4000; // ~11-15s thoughtful revision breath between sentences
-    } else if (boundaryKind === 'slowdown') {
-      base = 8000;
-      jitter = 3000; // ~8-11s slow-down breath when rushing through revisions
-    } else if (boundaryKind === 'revision') {
-      base = 7000;
-      jitter = 2500; // ~7-9.5s calm revision beat between edits
-    } else if (boundaryKind === 'clause') {
-      base = 7500;
-      jitter = 3000; // ~7.5-10.5s at commas/clauses
-    } else {
-      base = 6500;
-      jitter = 2500; // ~6.5-9.0s between phrases
-    }
-    if (cadenceState === 'fast') base += 2000;
-    return Math.round(base + Math.random() * jitter);
-  }
-
-  function computeRereadDurationMs(wordCount) {
-    const scaled = 15000 + Math.min(5000, Math.max(0, (wordCount || 40) * 40));
-    return Math.round(scaled + Math.random() * 2500); // ~15-22.5s thoughtful reread checkpoint
-  }
-
-  function clearClausePause(preserveFromIdx = false) {
-    const p = state.pace;
-    if (p.pauseTimer) {
-      clearTimeout(p.pauseTimer);
-      p.pauseTimer = null;
-    }
-    p.pauseUntilTs = 0;
-    p.pauseDurationMs = 0;
-    p.pauseKind = '';
-    p.pauseLabel = '';
-    if (!preserveFromIdx) p.pauseFromTokenIdx = -1;
-    p.activeBeat = null;
-    p.activeRingProgress = null;
-    p.activeRingSec = null;
-    updateToolbarPaceRing(0, 0, false);
-    stopPaceAnimationLoopIfIdle();
-  }
-
-  function clearRereadBeat() {
-    const p = state.pace;
-    if (p.rereadTimer) {
-      clearTimeout(p.rereadTimer);
-      p.rereadTimer = null;
-    }
-    p.rereadParaIdx = -1;
-    p.rereadParaLabel = '';
-    p.rereadUntilTs = 0;
-    p.rereadDurationMs = 0;
-    if ($rereadPill) $rereadPill.classList.remove('show');
-    updateToolbarPaceRing(0, 0, false);
-    stopPaceAnimationLoopIfIdle();
-  }
-
-  function updateToolbarPaceRing(elapsedFrac, remSec, active) {
-    if (!$tbRing || !$tbRingArc || !$cadenceDot || !$paceLbl) return;
-    if (active) {
-      $cadenceDot.style.display = 'none';
-      $tbRing.classList.add('show');
-      // Clockwise FILL IN: 0% -> 100% (dashoffset goes from CIRCUMFERENCE -> 0)
-      const clamped = Math.max(0, Math.min(1, elapsedFrac));
-      $tbRingArc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - clamped)).toFixed(2));
-      $paceLbl.textContent = `Pace · ${Math.max(1, remSec)}s`;
-    } else {
-      $tbRing.classList.remove('show');
-      $cadenceDot.style.display = '';
-      $paceLbl.textContent = 'Pace';
-    }
-  }
-
-  function stopPaceAnimationLoopIfIdle() {
-    const p = state.pace;
-    const now = Date.now();
-    const hasClause = p.pauseUntilTs > now;
-    const hasReread = p.rereadUntilTs > now;
-    if (!hasClause && !hasReread && p.pauseRaf) {
-      cancelAnimationFrame(p.pauseRaf);
-      p.pauseRaf = null;
-    }
-  }
-
-  function tickPaceRings() {
-    const p = state.pace;
-    const now = Date.now();
-    if (state.isHidden || state.viewMode !== 'live' || !p.enabled) {
-      p.pauseRaf = null;
-      if ($rereadPill) $rereadPill.classList.remove('show');
-      updateToolbarPaceRing(0, 0, false);
-      return;
-    }
-
-    let keepRunning = false;
-    let tbShown = false;
-
-    // 1. Update floating paragraph reread checkpoint pill (fills clockwise 0% -> 100%)
-    if (p.rereadUntilTs > now && p.rereadDurationMs > 0) {
-      keepRunning = true;
-      const remMs = Math.max(0, p.rereadUntilTs - now);
-      const elapsedFrac = Math.max(0, Math.min(1, 1 - remMs / p.rereadDurationMs));
-      const remSec = Math.max(1, Math.ceil(remMs / 1000));
-      if ($rereadArc) {
-        $rereadArc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - elapsedFrac)).toFixed(2));
-      }
-      if ($rereadSec) {
-        $rereadSec.textContent = `${remSec}s`;
-      }
-      if ($rereadPill && !$rereadPill.classList.contains('show')) {
-        $rereadPill.classList.add('show');
-      }
-      updateToolbarPaceRing(elapsedFrac, remSec, true);
-      tbShown = true;
-    } else if ($rereadPill && $rereadPill.classList.contains('show')) {
-      $rereadPill.classList.remove('show');
-    }
-
-    // 2. Update active inline thinking/revision countdown ring beside caret (fills clockwise 0% -> 100%)
-    const activeUntil = p.activeBeat ? p.activeBeat.untilTs : p.pauseUntilTs;
-    const activeDur = p.activeBeat ? p.activeBeat.durationMs : p.pauseDurationMs;
-    if (activeUntil > now && activeDur > 0) {
-      keepRunning = true;
-      const remMs = Math.max(0, activeUntil - now);
-      const elapsedFrac = Math.max(0, Math.min(1, 1 - remMs / activeDur));
-      const remSec = Math.max(1, Math.ceil(remMs / 1000));
-      if (p.activeRingProgress && p.activeRingProgress.isConnected) {
-        p.activeRingProgress.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - elapsedFrac)).toFixed(2));
-      }
-      if (p.activeRingSec && p.activeRingSec.isConnected) {
-        p.activeRingSec.textContent = `${remSec}s`;
-      }
-      if (!tbShown) {
-        updateToolbarPaceRing(elapsedFrac, remSec, true);
-        tbShown = true;
-      }
-    }
-
-    if (!tbShown) {
-      updateToolbarPaceRing(0, 0, false);
-    }
-
-    if (keepRunning) {
-      p.pauseRaf = requestAnimationFrame(tickPaceRings);
-    } else {
-      p.pauseRaf = null;
-    }
-  }
-
-  function ensurePaceAnimationLoop() {
-    if (!state.pace.pauseRaf && !state.isHidden && state.viewMode === 'live' && state.pace.enabled) {
-      state.pace.pauseRaf = requestAnimationFrame(tickPaceRings);
-    }
-  }
-
-  function startClausePause(boundaryKind, fromTokenIdx) {
-    const p = state.pace;
-    if (p.pauseTimer) clearTimeout(p.pauseTimer);
-    const dur = computePauseDurationMs(boundaryKind, p.cadenceState);
-    p.pauseDurationMs = dur;
-    p.pauseUntilTs = Date.now() + dur;
-    p.pauseKind = boundaryKind === 'sentence' ? 'sentence' : boundaryKind === 'slowdown' ? 'slowdown' : boundaryKind === 'revision' ? 'revision' : 'clause';
-    p.pauseLabel = boundaryKind === 'slowdown' ? 'Slow down' : boundaryKind === 'sentence' ? 'Pause' : 'Breathe';
-    p.pauseFromTokenIdx = fromTokenIdx;
-    p.revisedSincePause = 0;
-    logEvent('pace', `pause_start kind=${p.pauseKind} dur=${dur}ms fromTok=${fromTokenIdx}`);
-    p.pauseTimer = setTimeout(() => {
-      p.pauseTimer = null;
-      p.pauseUntilTs = 0;
-      p.pauseDurationMs = 0;
-      p.pauseKind = '';
-      p.pauseLabel = '';
-      p.activeBeat = null;
-      updateToolbarPaceRing(0, 0, false);
-      updateCadenceIndicator();
-      logEvent('pace', 'pause_done');
-      if (!state.isHidden && state.viewMode === 'live') {
-        scheduleRender();
-      }
-    }, dur + 20);
-    updateCadenceIndicator();
-    ensurePaceAnimationLoop();
-  }
-
-  function startParagraphRereadBeat(targetPara) {
-    const p = state.pace;
-    if (!p.enabled || !targetPara) return;
-    if (p.rereadTimer) clearTimeout(p.rereadTimer);
-    const dur = computeRereadDurationMs(targetPara.tokenCount);
-    p.rereadParaIdx = targetPara.idx;
-    p.rereadParaLabel = targetPara.label || 'paragraph';
-    p.rereadDurationMs = dur;
-    p.rereadUntilTs = Date.now() + dur;
-    logEvent('pace', `reread_start para=${p.rereadParaLabel} dur=${dur}ms`);
-    if ($rereadText) {
-      $rereadText.textContent = `Reread ${p.rereadParaLabel} · check flow`;
-    }
-    if ($rereadSec) {
-      $rereadSec.textContent = `${Math.ceil(dur / 1000)}s`;
-    }
-    if ($rereadArc) {
-      $rereadArc.setAttribute('stroke-dashoffset', PACE_RING_CIRCUMFERENCE.toFixed(2));
-    }
-    if ($rereadPill && !state.isHidden && state.viewMode === 'live') {
-      $rereadPill.classList.add('show');
-    }
-    p.rereadTimer = setTimeout(() => {
-      clearRereadBeat();
-      updateCadenceIndicator();
-      logEvent('pace', 'reread_done');
-      if (!state.isHidden && state.viewMode === 'live') {
-        scheduleRender();
-      }
-    }, dur + 20);
-    updateCadenceIndicator();
-    ensurePaceAnimationLoop();
-  }
-
-  function skipActivePaceBeat(silent = false) {
-    const p = state.pace;
-    const now = Date.now();
-    const hadAny = p.pauseUntilTs > now || p.rereadUntilTs > now;
-    if (!hadAny) return false;
-    logEvent('pace', 'pause_skip');
-    clearClausePause(true);
-    clearRereadBeat();
-    updateCadenceIndicator();
-    if (!silent && !state.isHidden && state.viewMode === 'live') {
-      scheduleRender();
-    }
-    return true;
-  }
-
-  function setPaceEnabled(enabled, persist = true) {
-    const next = Boolean(enabled);
-    state.pace.enabled = next;
-    if (!next) {
-      clearClausePause();
-      clearRereadBeat();
-      state.pace.horizonParaIdx = -1;
-      state.pace.horizonStartTokenIdx = -1;
-      state.pace.horizonEndTokenIdx = -1;
-    }
-    if ($paceBtn) {
-      $paceBtn.classList.toggle('active', next);
-    }
-    updateCadenceIndicator();
-    if (persist) {
-      Storage.set(STORAGE_KEY_PACE, next);
-    }
-    if (!state.isHidden && state.viewMode === 'live') {
-      renderLiveEdit();
-    }
-  }
-
-  function recordTypingKeystroke(e) {
-    if (!e || e.altKey || e.ctrlKey || e.metaKey) return;
-    const isTypingKey =
-      (e.key && e.key.length === 1) ||
-      e.key === 'Backspace' ||
-      e.key === 'Delete' ||
-      e.key === 'Enter';
-    if (!isTypingKey) return;
-    const p = state.pace;
-    const now = Date.now();
-    if (!p.lastTypingTs || now - p.lastTypingTs >= 3200) {
-      p.burstStartTs = now;
-    }
-    p.lastTypingTs = now;
-    p.keystrokeTimes.push(now);
-    const cutoff = now - 15000;
-    while (p.keystrokeTimes.length > 0 && p.keystrokeTimes[0] < cutoff) {
-      p.keystrokeTimes.shift();
-    }
-    updateCadenceIndicator();
-  }
-
-  function updateCadenceIndicator() {
-    if (!$cadenceDot || !$paceBtn) return;
-    const p = state.pace;
-    const now = Date.now();
-    const cutoff = now - 15000;
-    while (p.keystrokeTimes.length > 0 && p.keystrokeTimes[0] < cutoff) {
-      p.keystrokeTimes.shift();
-    }
-
-    let nextState = 'idle';
-    let title = 'Reflective pacing ON — Natural cadence (Alt+P)';
-    if (!p.enabled) {
-      nextState = 'off';
-      title = 'Reflective pacing OFF — click or press Alt+P to enable';
-    } else if (p.rereadUntilTs > now) {
-      nextState = 'pause';
-      const sec = Math.max(1, Math.ceil((p.rereadUntilTs - now) / 1000));
-      title = `Reread checkpoint (${sec}s) — click Pace to toggle (Alt+P)`;
-    } else if (p.pauseUntilTs > now) {
-      nextState = 'pause';
-      const sec = Math.max(1, Math.ceil((p.pauseUntilTs - now) / 1000));
-      title = `Thinking beat (${sec}s) — click Pace to toggle (Alt+P)`;
-    } else if (p.lastTypingTs && now - p.lastTypingTs < 3200) {
-      const burstMs = p.burstStartTs ? (now - p.burstStartTs) : 0;
-      const windowSpanSec = p.keystrokeTimes.length >= 2
-        ? Math.max(4, (now - p.keystrokeTimes[0]) / 1000)
-        : 15;
-      const charsPerSec = p.keystrokeTimes.length / windowSpanSec;
-      const approxWpm = (charsPerSec * 60) / 5;
-      if (burstMs >= 11000 || (burstMs >= 6500 && approxWpm >= 62)) {
-        nextState = 'fast';
-        title = 'Moving fast — slow down and review your revision (Alt+P to toggle)';
-        // Actively nudge user to slow down during brisk revision bursts
-        if ((burstMs >= 13000 || (burstMs >= 7500 && approxWpm >= 72)) && p.pauseUntilTs <= now && p.rereadUntilTs <= now) {
-          p.burstStartTs = now;
-          startClausePause('slowdown', -1);
-          showToast('Slow down — take a breath on this revision', 2200);
-        }
-      } else {
-        nextState = 'steady';
-        title = 'Reflective pacing ON — steady drafting rhythm (Alt+P)';
-      }
-    } else {
-      nextState = 'idle';
-      p.burstStartTs = 0;
-      title = 'Reflective pacing ON — resting / thinking beat (Alt+P)';
-    }
-
-    p.cadenceState = nextState;
-    $cadenceDot.className = `dm-cadence-dot ${nextState}`;
-    $paceBtn.title = title;
-  }
-
-  function trackParagraphCompletionsForReread(stream) {
-    const p = state.pace;
-    const now = Date.now();
-    for (const gap of (stream.missingGaps || [])) {
-      if (gap.targetPara && gap.targetPara.tokenCount >= 4) {
-        p.paraWasIncompleteSet.add(gap.targetPara.idx);
-        p.prevParaDoneSet.delete(gap.targetPara.idx);
-      }
-    }
-    for (const ps of (stream.paraStatuses || [])) {
-      const tp = ps.targetPara;
-      if (!tp || tp.tokenCount < 4) continue;
-      if (!ps.isDone) {
-        p.paraWasIncompleteSet.add(tp.idx);
-        p.prevParaDoneSet.delete(tp.idx);
-      } else {
-        const justFinished =
-          p.enabled &&
-          p.paraWasIncompleteSet.has(tp.idx) &&
-          !p.prevParaDoneSet.has(tp.idx) &&
-          p.lastTypingTs > 0 &&
-          now - p.lastTypingTs < 12000;
-        p.prevParaDoneSet.add(tp.idx);
-        p.paraWasIncompleteSet.delete(tp.idx);
-        if (justFinished) {
-          clearClausePause();
-          startParagraphRereadBeat(tp);
-        }
-      }
-    }
-  }
-
-  function buildSlicedGhostText(tokens, cutIdx, prefixTrim, needsLeadingSpace) {
-    const slice = tokens.slice(0, cutIdx + 1);
-    const words = slice.map(t => typeof t === 'string' ? t : t.raw);
-    let txt = words.join(' ');
-    if (prefixTrim > 0) txt = txt.slice(prefixTrim);
-    if (needsLeadingSpace && txt && !txt.startsWith(' ')) txt = ' ' + txt;
-    return txt;
-  }
-
-  function trackRevisionProgressForPace(stream) {
-    const p = state.pace;
-    if (!p.enabled || !stream || !stream.alignment) return;
-    const now = Date.now();
-    const matched = stream.alignment.stats ? stream.alignment.stats.matched : 0;
-    if (p.prevMatchedTotal >= 0 && matched > p.prevMatchedTotal && p.lastTypingTs > 0 && now - p.lastTypingTs < 12000) {
-      p.revisedSincePause += (matched - p.prevMatchedTotal);
-      // Sensitive revision-first trigger: after revising >= 2 words in a burst and not already paused,
-      // arm a calm revision thinking beat so hard revision work stays deliberate!
-      if (p.revisedSincePause >= 2 && p.pauseUntilTs <= now && p.rereadUntilTs <= now) {
-        startClausePause('revision', -1);
-      }
-    }
-    p.prevMatchedTotal = matched;
-  }
-
-  function applyReflectivePacing(ghostPlan) {
-    const p = state.pace;
-    if (!p.enabled || !ghostPlan || (ghostPlan.mode !== 'inline' && ghostPlan.mode !== 'touching-replace') || !ghostPlan.expansionReq) {
-      // If user just finished an active edit (transitioned to complete after typing), arm a revision beat!
-      if (p.enabled && ghostPlan && ghostPlan.mode === 'complete' && p.lastActiveEditKey && p.lastTypingTs > 0 && Date.now() - p.lastTypingTs < 8000) {
-        if (p.revisedSincePause >= 2 && p.pauseUntilTs <= Date.now() && p.rereadUntilTs <= Date.now()) {
-          startClausePause('revision', -1);
-        }
-        p.lastActiveEditKey = '';
-      }
-      p.activeBeat = null;
-      return null;
-    }
-
-    const now = Date.now();
-    const paraIdx = ghostPlan.paraIdx;
-    const editKey = ghostPlan.expansionReq.key || '';
-
-    // 1. If a paragraph reread checkpoint is active and user moved to a different paragraph,
-    //    hold back the next paragraph behind a filling inline reread ring!
-    if (p.rereadUntilTs > now && paraIdx !== p.rereadParaIdx) {
-      const beat = {
-        kind: 'reread',
-        label: 'Reread',
-        untilTs: p.rereadUntilTs,
-        durationMs: p.rereadDurationMs,
-        caretPos: ghostPlan.caretPos
-      };
-      p.activeBeat = beat;
-      ensurePaceAnimationLoop();
-      return beat;
-    }
-
-    // 2. If a revision/clause pause is currently counting down and user moved to a DIFFERENT edit
-    //    (or finished a clause), show the filling countdown ring instead of immediately revealing!
-    if (p.pauseUntilTs > now) {
-      const isSameUnfinishedEdit = editKey && editKey === p.lastActiveEditKey && ghostPlan.mode === 'inline' && p.pauseKind === 'revision';
-      if (!isSameUnfinishedEdit) {
-        const beat = {
-          kind: p.pauseKind || 'revision',
-          label: p.pauseLabel || 'Next',
-          untilTs: p.pauseUntilTs,
-          durationMs: p.pauseDurationMs,
-          caretPos: ghostPlan.caretPos
-        };
-        p.activeBeat = beat;
-        ensurePaceAnimationLoop();
-        return beat;
-      }
-    }
-
-    p.lastActiveEditKey = editKey;
-
-    if (ghostPlan.mode !== 'inline') {
-      p.activeBeat = null;
-      return null;
-    }
-
-    const tokens = ghostPlan.ghostTokens;
-    if (!tokens || !tokens.length) {
-      p.activeBeat = null;
-      return null;
-    }
-
-    const firstTok = tokens[0];
-    const firstIdx = typeof firstTok === 'object' && typeof firstTok.idx === 'number' ? firstTok.idx : -1;
-    if (firstIdx < 0) {
-      p.activeBeat = null;
-      return null;
-    }
-
-    // 3. Moved cursor to a new paragraph or jumped outside current clause window -> reveal fresh clause
-    const movedElsewhere =
-      p.horizonParaIdx !== paraIdx ||
-      p.horizonEndTokenIdx < 0 ||
-      firstIdx < p.horizonStartTokenIdx - 2 ||
-      firstIdx > p.horizonEndTokenIdx + 4;
-
-    if (movedElsewhere) {
-      const { endPos, boundaryKind } = pickClauseHorizon(tokens);
-      const endTok = tokens[Math.max(0, endPos)];
-      p.horizonParaIdx = paraIdx;
-      p.horizonStartTokenIdx = firstIdx;
-      p.horizonEndTokenIdx = endTok.idx;
-      p.horizonBoundaryKind = boundaryKind;
-      // Show full ghost text (never truncate with '···') while Pace tracks clause/sentence rhythm
-      ghostPlan.expansionReq.hasMoreAfterHorizon = false;
-      p.activeBeat = null;
-      return null;
-    }
-
-    // 4. User just finished typing the last word of the revealed clause and more tokens follow
-    if (firstIdx > p.horizonEndTokenIdx) {
-      const typedEnough = (p.horizonEndTokenIdx - p.horizonStartTokenIdx) >= 1 || p.horizonBoundaryKind === 'sentence';
-      const typedRecently = p.lastTypingTs > 0 && (now - p.lastTypingTs) < 12000;
-      const wasJustPausedHere = p.pauseFromTokenIdx === firstIdx;
-
-      if (typedEnough && typedRecently && !wasJustPausedHere) {
-        startClausePause(p.horizonBoundaryKind, firstIdx);
-        const beat = {
-          kind: p.pauseKind || 'clause',
-          label: p.pauseLabel || 'Next',
-          untilTs: p.pauseUntilTs,
-          durationMs: p.pauseDurationMs,
-          caretPos: ghostPlan.caretPos
-        };
-        p.activeBeat = beat;
-        return beat;
-      }
-
-      p.pauseFromTokenIdx = -1;
-      const { endPos, boundaryKind } = pickClauseHorizon(tokens);
-      p.horizonStartTokenIdx = firstIdx;
-      p.horizonEndTokenIdx = tokens[Math.max(0, endPos)].idx;
-      p.horizonBoundaryKind = boundaryKind;
-      ghostPlan.expansionReq.hasMoreAfterHorizon = false;
-      p.activeBeat = null;
-      return null;
-    }
-
-    // 5. Still typing inside the active clause — show full text with zero '···' truncation
-    ghostPlan.expansionReq.hasMoreAfterHorizon = false;
-    p.activeBeat = null;
-    return null;
-  }
-
-  function createInlinePaceRingEl(paceBeat, localLeft, localTop) {
-    const remMs = Math.max(0, paceBeat.untilTs - Date.now());
-    const elapsedFrac = paceBeat.durationMs > 0 ? Math.max(0, Math.min(1, 1 - remMs / paceBeat.durationMs)) : 1;
-    const secText = `${Math.max(1, Math.ceil(remMs / 1000))}s`;
-
-    const el = document.createElement('div');
-    el.className = `dm-pace-ring${paceBeat.kind === 'reread' ? ' is-reread' : ''}`;
-    el.style.left = `${localLeft}px`;
-    el.style.top = `${localTop}px`;
-    el.title = 'Revision pace — circle fills until next reveal (click or press Alt+Space to unlock early)';
-
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('aria-hidden', 'true');
-    const track = document.createElementNS(SVG_NS, 'circle');
-    track.setAttribute('class', 'dm-ring-track');
-    track.setAttribute('cx', '8');
-    track.setAttribute('cy', '8');
-    track.setAttribute('r', '5.5');
-    const arc = document.createElementNS(SVG_NS, 'circle');
-    arc.setAttribute('class', 'dm-ring-arc');
-    arc.setAttribute('cx', '8');
-    arc.setAttribute('cy', '8');
-    arc.setAttribute('r', '5.5');
-    arc.setAttribute('stroke-dasharray', PACE_RING_CIRCUMFERENCE.toFixed(3));
-    arc.setAttribute('stroke-dashoffset', (PACE_RING_CIRCUMFERENCE * (1 - elapsedFrac)).toFixed(2));
-    svg.appendChild(track);
-    svg.appendChild(arc);
-
-    const lbl = document.createElement('span');
-    lbl.textContent = paceBeat.label || 'Next';
-    const dot = document.createElement('span');
-    dot.textContent = '·';
-    dot.style.opacity = '0.45';
-    const sec = document.createElement('span');
-    sec.className = 'dm-pace-ring-sec';
-    sec.textContent = secText;
-
-    el.appendChild(svg);
-    el.appendChild(lbl);
-    el.appendChild(dot);
-    el.appendChild(sec);
-
-    el.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    el.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      skipActivePaceBeat();
-    });
-
-    state.pace.activeRingProgress = arc;
-    state.pace.activeRingSec = sec;
-    ensurePaceAnimationLoop();
-    return el;
   }
 
   /**
@@ -2876,9 +1858,6 @@
   }
 
   function collapseHoverExpansionSmoothly() {
-    if (state.activeHoverKey) {
-      logEvent('hover_leave', state.activeHoverKey);
-    }
     state.activeHoverKey = null;
     state.activeHoverKind = null;
     if (state.activeLayout && state.activeLayout.source === 'hover' && state.animCanvasEl && state.animProgress > 0.01) {
@@ -2994,7 +1973,6 @@
           right: pendingHit.normRight,
           bottom: pendingHit.normBottom
         };
-        logEvent('hover_enter', `${pendingHit.key} kind=${pendingHit.kind} mouse=(${Math.round(state.lastMouse.x)},${Math.round(state.lastMouse.y)})`);
         renderLiveEdit();
       }, 45);
       return;
@@ -3882,30 +2860,6 @@
       stream.flatLinesLen = flatLines.length;
       cachedStreamSig = streamSig;
       cachedStreamObj = stream;
-
-      // Log word-level text edits when Logs is ON
-      if (state.logs.enabled) {
-        const curW = stream.words.map(w => w.text);
-        const prevW = state.logs.lastWordsArr;
-        if (prevW.length > 0) {
-          const diffs = [];
-          const minL = Math.min(prevW.length, curW.length);
-          let firstDiff = 0;
-          while (firstDiff < minL && prevW[firstDiff] === curW[firstDiff]) firstDiff++;
-          let endP = prevW.length - 1;
-          let endC = curW.length - 1;
-          while (endP >= firstDiff && endC >= firstDiff && prevW[endP] === curW[endC]) { endP--; endC--; }
-          if (firstDiff <= endP || firstDiff <= endC) {
-            const delS = prevW.slice(firstDiff, Math.min(endP + 1, firstDiff + 5)).join(' ');
-            const insS = curW.slice(firstDiff, Math.min(endC + 1, firstDiff + 5)).join(' ');
-            if (delS) diffs.push(`-"${delS}"`);
-            if (insS) diffs.push(`+"${insS}"`);
-            logEvent('text_change', `${diffs.join(' ')} | spans=${stream.spans.length} dp=${dpMs.toFixed(1)}ms`);
-          }
-        }
-        state.logs.lastWordsArr = curW;
-        state.logs.lastSpanCount = stream.spans.length;
-      }
     }
 
     const {
@@ -3968,11 +2922,7 @@
       ? (bodyIndents[Math.floor(bodyIndents.length / 2)] >= 20 ? bodyIndents[Math.floor(bodyIndents.length / 2)] : 0)
       : 0;
 
-    // 1. Track paragraph completions & revision progress for Reflective Pacing
-    trackParagraphCompletionsForReread(stream);
-    trackRevisionProgressForPace(stream);
     const ghostPlan = computeCursorGhost(stream, edRect);
-    const paceBeat = applyReflectivePacing(ghostPlan);
 
     if (ghostPlan && ghostPlan.paraIdx !== undefined) {
       const curLen = ghostPlan.mode === 'inline' ? ghostPlan.rawLen : 0;
@@ -4004,7 +2954,7 @@
     //    In Expanded mode: zero hover/replace reflow jumping — every edit is already shown inline above!
     let expansionReq = null;
     if (!state.isMouseDown && !hasActiveTextSelection()) {
-      if (!paceBeat && ghostPlan && (ghostPlan.mode === 'inline' || (!isExpandedMode && ghostPlan.mode === 'touching-replace'))) {
+      if (ghostPlan && (ghostPlan.mode === 'inline' || (!isExpandedMode && ghostPlan.mode === 'touching-replace'))) {
         expansionReq = ghostPlan.expansionReq;
         // Clear any stale hover state so cursor expansion never jitters between gray (cursor) and green (hover)
         if (state.activeHoverKey) {
@@ -4187,17 +3137,6 @@
     const activeLayout = expansionReq ? computeExpansionLayout(stream, expansionReq) : null;
     state.activeLayout = activeLayout;
 
-    // Log caret & active diff op when Logs is ON
-    if (state.logs.enabled && ghostPlan && ghostPlan.debugInfo) {
-      const di = ghostPlan.debugInfo;
-      const expSummary = activeLayout ? `${activeLayout.source}:${activeLayout.kind}("${(expansionReq.expandedText || '').slice(0, 32)}")` : (paceBeat ? `pace:${paceBeat.kind}` : 'none');
-      const sig = `${di.lineIdx}|${di.slot}|${di.touched}|${expSummary}`;
-      if (sig !== state.logs.lastCaretSig) {
-        state.logs.lastCaretSig = sig;
-        logEvent('caret', `line=${di.lineIdx} slot=${di.slot} ctx="${di.leftW}|${di.rightW}" near=${di.nearSpan} expand=${expSummary}`);
-      }
-    }
-
     const liveChildren = [];
 
     // EXPANDED MODE: render true in-canvas inline reflow of ALL edits on every visible page at once!
@@ -4263,20 +3202,6 @@
       }
       recordPerfSample('renderSamples', performance.now() - renderT0);
       return;
-    }
-
-    // Inline filling countdown ring beside caret when Pace is holding the next reveal
-    if (paceBeat && !activeLayout && paceBeat.caretPos) {
-      const ringW = 78;
-      const rawLeft = paceBeat.caretPos.left + 10;
-      const clampedLeft = Math.max(edRect.left + 8, Math.min(pageRight - ringW, rawLeft));
-      const caretH = paceBeat.caretPos.height || 18;
-      const rawTop = paceBeat.caretPos.top + Math.round((caretH - 22) / 2);
-      const ringEl = createInlinePaceRingEl(paceBeat, toX(clampedLeft), toY(rawTop));
-      liveChildren.push(ringEl);
-    } else {
-      state.pace.activeRingProgress = null;
-      state.pace.activeRingSec = null;
     }
 
     let expandCanvas = null;
@@ -4754,7 +3679,8 @@
         const screenCx = anchorFl.rect.left + localCx;
         const screenCTop = anchorFl.rect.top + localCTop;
         if (
-          ((activeLayout && activeLayout.source === 'cursor') || paceBeat) &&
+          activeLayout &&
+          activeLayout.source === 'cursor' &&
           ghostPlan?.caretPos &&
           Math.abs(screenCx - ghostPlan.caretPos.left) < 16 &&
           Math.abs(screenCTop - ghostPlan.caretPos.top) < 18
@@ -4869,11 +3795,10 @@
       const isHovered = state.activeHoverKey === gKey;
       const gapShiftY = (activeLayout && activeLayout.key === gKey) ? 0 : getLowerBaseYShiftY(refFl.page.uid, gapBaseY);
       const hideTick =
-        (activeLayout &&
-          activeLayout.source === 'cursor' &&
-          activeLayout.isMissingGap &&
-          activeLayout.paraIdx === gap.targetPara.idx) ||
-        (paceBeat && ghostPlan?.paraIdx === gap.targetPara.idx);
+        activeLayout &&
+        activeLayout.source === 'cursor' &&
+        activeLayout.isMissingGap &&
+        activeLayout.paraIdx === gap.targetPara.idx;
 
       if (!hideTick) {
         const isGapExpanded = Boolean(activeLayout && activeLayout.key === gKey);
@@ -4950,7 +3875,6 @@
             }
             if (added > 0) {
               Storage.set(STORAGE_KEY_IGNORED, [...state.ignoredSigs]);
-              logEvent('toolbar', `ignore_selection count=${added} totalIgnored=${state.ignoredSigs.size}`);
               showToast(`Ignored ${added} change${added > 1 ? 's' : ''} ✓`);
               renderLiveEdit();
             }
@@ -5530,7 +4454,6 @@
   }
 
   function jumpToNextEdit() {
-    skipActivePaceBeat(true);
     if (state.viewMode !== 'live') setViewMode('live');
     if (state.targetText && !getLiveFlatLines().flatLines.length) {
       if (state.hookAlive) {
@@ -5825,7 +4748,6 @@
     } else {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
-      if ($rereadPill) $rereadPill.classList.remove('show');
       hideUpdatedSheets();
     }
   }
@@ -5841,14 +4763,10 @@
     const nextHidden = Boolean(hidden);
     state.isHidden = nextHidden;
     if ($bar) $bar.classList.toggle('dm-hidden', nextHidden);
-    logEvent('toolbar', `hidden=${nextHidden ? 1 : 0}`);
     if (nextHidden) {
       $movesPop.classList.remove('open');
       closeBlueprintModal();
       $toast.classList.remove('show');
-      if ($rereadPill) $rereadPill.classList.remove('show');
-      clearClausePause();
-      clearRereadBeat();
       state.activeHoverKey = null;
       state.activeHoverKind = null;
       if (state.hoverLeaveTimer) {
@@ -5861,7 +4779,6 @@
     } else {
       const restoreMode = state.lastActiveViewMode || 'live';
       setViewMode(restoreMode);
-      updateCadenceIndicator();
       if (!state.hookAlive) ensureMainHookInjected();
       else requestCanvasSnapshot();
     }
@@ -6355,62 +5272,19 @@
     if (persist) {
       Storage.set(STORAGE_KEY_SEMANTIC, next);
     }
-    logEvent('toolbar', `flex=${next ? 1 : 0}`);
     rebuildFullBlueprint();
     if (!state.isHidden) renderCurrentMode();
   }
 
-  $paceBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
-  $paceBtn.addEventListener('click', () => {
-    setPaceEnabled(!state.pace.enabled);
-    logEvent('toolbar', `pace=${state.pace.enabled ? 1 : 0}`);
-    showToast(state.pace.enabled ? 'Reflective pacing on (Revision)' : 'Reflective pacing off');
-  });
   $flexBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
   $flexBtn.addEventListener('click', () => {
     setSemanticLenient(!state.semanticLenient);
     showToast(state.semanticLenient ? 'Semantic leniency on (Flex)' : 'Exact wording mode');
   });
-  $logsBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
-  $logsBtn.addEventListener('click', () => {
-    state.logs.enabled = !state.logs.enabled;
-    if (state.logs.enabled) {
-      if (!state.logs.startTs) state.logs.startTs = Date.now();
-      logEvent('session_start', `v${VERSION} mode=${state.viewMode} flex=${state.semanticLenient ? 1 : 0} pace=${state.pace.enabled ? 1 : 0} pages=${state.pages.length}`);
-      showToast('Activity logging ON — click Copy anytime');
-    } else {
-      showToast(`Logging paused (${state.logs.entries.length} events kept)`);
-    }
-    updateLogsButtonUi();
-  });
-  $logsCopyBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
-  $logsCopyBtn.addEventListener('click', async () => {
-    const txt = buildAgentLogText();
-    try {
-      await navigator.clipboard.writeText(txt);
-      showToast(`Copied ${state.logs.entries.length} log events ✓`);
-    } catch (_) {
-      showToast('Copy failed — check clipboard permissions');
-    }
-  });
-  $rereadSkip.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-  });
-  $rereadSkip.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    skipActivePaceBeat();
-  });
-  setInterval(() => {
-    if (!state.isHidden) updateCadenceIndicator();
-  }, 1500);
   $movesBtn.addEventListener('click', () => {
     $movesPop.classList.toggle('open');
-    logEvent('toolbar', 'moves_toggle');
   });
   shadow.getElementById('dm-bp-btn').addEventListener('click', () => {
-    logEvent('toolbar', 'blueprint_open');
     openBlueprintModal();
   });
   $hideBtn.addEventListener('click', () => setHidden(true));
@@ -6427,23 +5301,13 @@
         if (state.hoverEnterTimer) { clearTimeout(state.hoverEnterTimer); state.hoverEnterTimer = null; }
         if (state.hoverLeaveTimer) { clearTimeout(state.hoverLeaveTimer); state.hoverLeaveTimer = null; }
       }
-      recordTypingKeystroke(e);
-      if (state.logs.enabled && (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter' || e.key === ' ' || e.key.startsWith('Arrow'))) {
-        logEvent('key', e.key === ' ' ? 'Space' : e.key);
-      }
     }
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     const k = e.key.toLowerCase();
-    if (k === 'p') {
-      setPaceEnabled(!state.pace.enabled);
-      showToast(state.pace.enabled ? 'Reflective pacing on (Revision)' : 'Reflective pacing off');
-      e.preventDefault();
-    } else if (k === 'l') {
+    if (k === 'l') {
       setSemanticLenient(!state.semanticLenient);
       showToast(state.semanticLenient ? 'Semantic leniency on (Flex)' : 'Exact wording mode');
       e.preventDefault();
-    } else if (e.code === 'Space' || k === ' ') {
-      if (skipActivePaceBeat()) e.preventDefault();
     }
   });
 
@@ -6695,9 +5559,8 @@
 
   (async function boot() {
     bindToolsMenuObserver();
-    const [savedBp, savedPace, savedSemantic, savedIgnored] = await Promise.all([
+    const [savedBp, savedSemantic, savedIgnored] = await Promise.all([
       Storage.get(STORAGE_KEY_BP),
-      Storage.get(STORAGE_KEY_PACE),
       Storage.get(STORAGE_KEY_SEMANTIC),
       Storage.get(STORAGE_KEY_IGNORED)
     ]);
@@ -6705,11 +5568,6 @@
     if (Array.isArray(savedIgnored)) state.ignoredSigs = new Set(savedIgnored);
     if (typeof savedSemantic === 'boolean') {
       setSemanticLenient(savedSemantic, false);
-    }
-    if (typeof savedPace === 'boolean') {
-      setPaceEnabled(savedPace, false);
-    } else {
-      updateCadenceIndicator();
     }
     // Always start hidden/off on doc page loads — open via Google Docs Tools -> Diagram!
     setHidden(true);
