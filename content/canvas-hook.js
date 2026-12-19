@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  const HOOK_VERSION = '3.6.10';
+  const HOOK_VERSION = '3.7.0';
   if (window.__DOCMATICA_HOOK_V34__) return;
   window.__DOCMATICA_HOOK_V34__ = true;
   window.__DOCMATICA_HOOK_V33__ = true;
@@ -53,6 +53,7 @@
   const ctxStateMap = new WeakMap();
   const canvasToCtxMap = new WeakMap();
   const path2DBoundsMap = new WeakMap();
+  const path2DRectsMap = new WeakMap();
   const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
   const wordWidthCache = new Map();
   const fullMetricsCache = new Map();
@@ -109,6 +110,7 @@
         curClip: null,         // { left, top, right, bottom } in raw canvas backing-bitmap px
         hasUnknownClip: false, // true if clip() was called with an unmeasured Path2D or curve path
         pathBounds: null,      // { left, top, right, bottom } in raw canvas backing-bitmap px
+        pathRects: [],         // individual rects accumulated since beginPath() for multi-line selection fills
         pathHasUntracked: false
       };
       ctxStateMap.set(ctx, st);
@@ -167,6 +169,9 @@
             b = expandBounds(b, x, y);
             b = expandBounds(b, x + w, y + h);
             path2DBoundsMap.set(this, b);
+            let rects = path2DRectsMap.get(this);
+            if (!rects) { rects = []; path2DRectsMap.set(this, rects); }
+            if (rects.length < 200) rects.push({ x, y, w, h });
           } catch (_) {}
           return pRect.apply(this, arguments);
         };
@@ -179,6 +184,9 @@
             b = expandBounds(b, x, y);
             b = expandBounds(b, x + w, y + h);
             path2DBoundsMap.set(this, b);
+            let rects = path2DRectsMap.get(this);
+            if (!rects) { rects = []; path2DRectsMap.set(this, rects); }
+            if (rects.length < 200) rects.push({ x, y, w, h });
           } catch (_) {}
           return pRoundRect.apply(this, arguments);
         };
@@ -236,6 +244,7 @@
     if (prevTop !== undefined && prevTop !== null && curTop !== null) {
       if (Math.abs(curTop - prevTop) >= 400) {
         canvasWordsMap.set(canvas, []);
+        if (window.__DOCMATICA_SEL_MAP__) window.__DOCMATICA_SEL_MAP__.set(canvas, []);
         bumpCanvasVersion(canvas);
       }
     }
@@ -474,8 +483,12 @@
           st.curClip = null;
           st.hasUnknownClip = false;
           st.pathBounds = null;
+          st.pathRects = [];
           st.pathHasUntracked = false;
-          if (this.canvas) canvasWordsMap.set(this.canvas, []);
+          if (this.canvas) {
+            canvasWordsMap.set(this.canvas, []);
+            if (window.__DOCMATICA_SEL_MAP__) window.__DOCMATICA_SEL_MAP__.set(this.canvas, []);
+          }
         }
       } catch (_) {}
       return origReset.apply(this, arguments);
@@ -486,6 +499,7 @@
         if (!isDocmaticaInternalCanvas(this.canvas)) {
           const st = getCtxState(this);
           st.pathBounds = null;
+          st.pathRects = [];
           st.pathHasUntracked = false;
         }
       } catch (_) {}
@@ -498,6 +512,9 @@
           const st = getCtxState(this);
           const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
           st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
+          if (st.pathRects.length < 200) {
+            st.pathRects.push(expandRectBounds(null, m, x, y, w, h));
+          }
         }
       } catch (_) {}
       return origRect.apply(this, arguments);
@@ -509,6 +526,9 @@
           const st = getCtxState(this);
           const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
           st.pathBounds = expandRectBounds(st.pathBounds, m, x, y, w, h);
+          if (st.pathRects.length < 200) {
+            st.pathRects.push(expandRectBounds(null, m, x, y, w, h));
+          }
         }
       } catch (_) {}
       return origRoundRect.apply(this, arguments);
@@ -631,7 +651,9 @@
       const scaleY = (c.height && c.getBoundingClientRect().height) ? c.getBoundingClientRect().height / c.height : 1;
       const cssH = bh * scaleY;
       const cssW = bw * scaleY;
-      if (cssW < 4 || cssH < 6 || cssH > 90) return false;
+      const isDedicatedSel = Boolean(c.classList && c.classList.contains('kix-canvas-tile-selection'));
+      const maxCssH = isDedicatedSel ? 900 : 95;
+      if (cssW < 4 || cssH < 6 || cssH > maxCssH) return false;
       let list = selectionRectsMap.get(c);
       if (!list) { list = []; selectionRectsMap.set(c, list); }
       // Avoid exact duplicate rects
@@ -722,21 +744,34 @@
             }
           } else if ((isSelCanvas && !isWhiteColor(this.fillStyle)) || (isContentCanvas && isBlueSelectionColor(this.fillStyle))) {
             const st = getCtxState(this);
-            let pb = null;
+            const id = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+            let recordedAny = false;
             if (typeof Path2D !== 'undefined' && arg0 instanceof Path2D) {
-              const rawPb = path2DBoundsMap.get(arg0);
-              if (rawPb) {
-                const m = this.getTransform ? this.getTransform() : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-                pb = expandRectBounds(null, m, rawPb.left, rawPb.top, rawPb.right - rawPb.left, rawPb.bottom - rawPb.top);
+              const pRects = path2DRectsMap.get(arg0);
+              const m = this.getTransform ? this.getTransform() : id;
+              if (pRects && pRects.length > 0) {
+                for (let ri = 0; ri < pRects.length; ri++) {
+                  const pr = pRects[ri];
+                  if (recordSelectionRect(c, pr.x, pr.y, pr.w, pr.h, m, st)) recordedAny = true;
+                }
+              } else {
+                const rawPb = path2DBoundsMap.get(arg0);
+                if (rawPb) {
+                  const pb = expandRectBounds(null, m, rawPb.left, rawPb.top, rawPb.right - rawPb.left, rawPb.bottom - rawPb.top);
+                  if (recordSelectionRect(c, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top, id, st)) recordedAny = true;
+                }
+              }
+            } else if (st.pathRects && st.pathRects.length > 0 && !st.pathHasUntracked) {
+              for (let ri = 0; ri < st.pathRects.length; ri++) {
+                const pr = st.pathRects[ri];
+                if (recordSelectionRect(c, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top, id, st)) recordedAny = true;
               }
             } else if (st.pathBounds && !st.pathHasUntracked) {
-              pb = st.pathBounds;
+              const pb = st.pathBounds;
+              if (recordSelectionRect(c, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top, id, st)) recordedAny = true;
             }
-            if (pb) {
-              const id = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-              if (recordSelectionRect(c, pb.left, pb.top, pb.right - pb.left, pb.bottom - pb.top, id, st)) {
-                schedulePublish(35);
-              }
+            if (recordedAny) {
+              schedulePublish(35);
             }
           }
         }

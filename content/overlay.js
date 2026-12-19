@@ -25,9 +25,10 @@
   }
 
   const DOC_ID = getDocId();
-  const VERSION = '3.6.10';
+  const VERSION = '3.7.0';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STORAGE_KEY_BP = `docmatica_bp_${DOC_ID}`;
+  const STORAGE_KEY_SECTION = `docmatica_section_${DOC_ID}`;
   const STORAGE_KEY_SEMANTIC = `docmatica_semantic_${DOC_ID}`;
   const STORAGE_KEY_IGNORED = `docmatica_ignored_${DOC_ID}`;
 
@@ -79,6 +80,9 @@
     isHidden: true,         // Default OFF on doc load — reopen via Tools -> Diagram
     semanticLenient: true,
     targetText: '',
+    sectionScope: null,     // optional section schematic { targetText, selectedText, beforeAnchor, afterAnchor, ... }
+    lastSectionPct: 0,
+    recentSelectionDraft: null,
     modelText: '',
     pages: [],
     hookAlive: false,
@@ -542,10 +546,17 @@
       border-color: var(--dm-rule-light);
       color: #000000;
     }
-    .dm-ignore-btn {
+    .dm-sel-actions {
       position: absolute;
       pointer-events: auto;
       z-index: 30;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+    }
+    .dm-ignore-btn {
+      pointer-events: auto;
       background: #ffffff;
       color: #111111;
       border: 1px solid #d6d6d2;
@@ -564,6 +575,115 @@
       background: #111111;
       color: #ffffff;
       border-color: #111111;
+    }
+    .dm-section-float-btn {
+      pointer-events: auto;
+      background: #ffffff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.25;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.09);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    .dm-section-float-btn:hover {
+      background: #1d4ed8;
+      color: #ffffff;
+      border-color: #1d4ed8;
+    }
+    .dm-section-group {
+      display: inline-flex;
+      align-items: center;
+    }
+    .dm-pill-btn.section-active {
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+      color: #ffffff;
+      border-top-right-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+    .dm-pill-btn.section-active:hover {
+      background: #1e40af;
+      border-color: #1e40af;
+    }
+    .dm-section-x {
+      padding: 3px 6px;
+      border-top-left-radius: 0;
+      border-bottom-left-radius: 0;
+      border-left: 1px solid rgba(255, 255, 255, 0.28);
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+      color: #ffffff;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .dm-section-x:hover {
+      background: #1e3a8a;
+      border-color: #1e3a8a;
+      color: #ffffff;
+    }
+    .dm-modal-tabs {
+      display: flex;
+      gap: 6px;
+      margin: 10px 0 10px 0;
+    }
+    .dm-modal-tab {
+      flex: 1;
+      padding: 6px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--dm-rule);
+      background: var(--dm-paper-subtle);
+      color: #404040;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: center;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    .dm-modal-tab:hover:not(:disabled) {
+      border-color: #000000;
+      color: #000000;
+    }
+    .dm-modal-tab.active {
+      background: #000000;
+      border-color: #000000;
+      color: #ffffff;
+    }
+    .dm-modal-tab.active.is-section {
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+    .dm-modal-tab:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .dm-section-card {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 4px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      font-size: 11.5px;
+      color: #1e3a8a;
+      line-height: 1.4;
+    }
+    .dm-section-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      margin-bottom: 3px;
+    }
+    .dm-section-card-quote {
+      color: #334155;
+      font-style: italic;
+      word-break: break-word;
     }
     .dm-pill-btn.active {
       background: #000000;
@@ -720,6 +840,10 @@
       <div class="dm-div"></div>
       <button class="dm-pill-btn active" id="dm-flex-btn" title="Semantic leniency ON — allow 1–3 word synonyms like beneficial ≈ better (Alt+L)">Flex</button>
       <button class="dm-pill-btn move-btn" id="dm-moves-btn" style="display:none">Moves</button>
+      <span class="dm-section-group">
+        <button class="dm-pill-btn" id="dm-section-btn" title="Highlight an area in your doc, then click Section to make a schematic for only that section">Section</button>
+        <button class="dm-pill-btn dm-section-x" id="dm-section-clear" style="display:none" title="Clear section schematic and return to whole doc" aria-label="Clear section">&times;</button>
+      </span>
       <button class="dm-pill-btn" id="dm-bp-btn">Blueprint</button>
       <div class="dm-div"></div>
       <button class="dm-hide-btn" id="dm-hide-btn" title="Hide toolbar &amp; overlay (reopen via Tools → Diagram)" aria-label="Hide">&times;</button>
@@ -739,6 +863,8 @@
   const $flexBtn = shadow.getElementById('dm-flex-btn');
   const $movesBtn = shadow.getElementById('dm-moves-btn');
   const $movesPop = shadow.getElementById('dm-moves-pop');
+  const $sectionBtn = shadow.getElementById('dm-section-btn');
+  const $sectionClearBtn = shadow.getElementById('dm-section-clear');
   const $modalRoot = shadow.getElementById('dm-modal-root');
   const $toast = shadow.getElementById('dm-toast');
   const $bar = shadow.getElementById('dm-bar');
@@ -1381,34 +1507,57 @@
     flushSeg();
 
     // Collect real tail words strictly inside THIS paragraph on THIS page after `anchorWordIdx`
+    // Uses `stream.allWords` when present so mid-paragraph sections smoothly reflow trailing unselected words too!
+    const allW = stream.allWords || stream.words;
+    let startAllIdx = -1;
+    if (!isMissingGap) {
+      if (typeof exp.anchorAllWordIdx === 'number' && exp.anchorAllWordIdx >= 0) {
+        startAllIdx = exp.anchorAllWordIdx + 1;
+      } else if (exp.anchorWordIdx >= 0 && stream.words[exp.anchorWordIdx]) {
+        const aw = stream.words[exp.anchorWordIdx];
+        startAllIdx = (typeof aw.allWordIdx === 'number' ? aw.allWordIdx : exp.anchorWordIdx) + 1;
+      } else if (exp.anchorWordIdx === -1) {
+        if (stream.words.length > 0) {
+          startAllIdx = typeof stream.words[0].allWordIdx === 'number' ? stream.words[0].allWordIdx : 0;
+        } else if (stream.sectionScopeResult && stream.sectionScopeResult.startIdx >= 0) {
+          startAllIdx = stream.sectionScopeResult.startIdx;
+        } else {
+          startAllIdx = 0;
+        }
+      }
+    }
     const tailItems = [];
     if (!isMissingGap) {
       if (exp.splitRightSlice) {
         tailItems.push(exp.splitRightSlice);
       }
-      const words = stream.words;
-      for (let wi = exp.anchorWordIdx + 1; wi < words.length; wi++) {
-        const w = words[wi];
-        if (!lineSet.has(w.fl)) break;
-        tailItems.push({
-          word: w,
-          wordIdx: wi,
-          text: w.text,
-          srcX: w.x,
-          srcY: w.y,
-          srcBaseY: w.baseY || w.fl.line.baseY,
-          srcW: w.w,
-          srcH: w.h,
-          fl: w.fl
-        });
+      if (startAllIdx >= 0) {
+        for (let ai = startAllIdx; ai < allW.length; ai++) {
+          const w = allW[ai];
+          if (!lineSet.has(w.fl)) break;
+          tailItems.push({
+            word: w,
+            wordIdx: ai,
+            text: w.text,
+            srcX: w.x,
+            srcY: w.y,
+            srcBaseY: w.baseY || w.fl.line.baseY,
+            srcW: w.w,
+            srcH: w.h,
+            fl: w.fl
+          });
+        }
       }
     }
 
     const firstTailSameLine = tailItems.length > 0 && tailItems[0].fl === insertLine ? tailItems[0] : null;
+    const prevAllCandidate = !isMissingGap && startAllIdx > 0 ? allW[startAllIdx - 1] : null;
     const prevSameLineWord =
-      !isMissingGap && exp.anchorWordIdx >= 0 && stream.words[exp.anchorWordIdx] && stream.words[exp.anchorWordIdx].fl === insertLine
-        ? stream.words[exp.anchorWordIdx]
-        : null;
+      prevAllCandidate && prevAllCandidate.fl === insertLine
+        ? prevAllCandidate
+        : (!isMissingGap && exp.anchorWordIdx >= 0 && stream.words[exp.anchorWordIdx] && stream.words[exp.anchorWordIdx].fl === insertLine
+          ? stream.words[exp.anchorWordIdx]
+          : null);
 
     if (tailItems.length > 0 && !exp.noTrailingSpace) {
       const firstTailTxt = tailItems[0].text || '';
@@ -2224,6 +2373,28 @@
             ctx.fillText(it.text, x + bw * 0.5, (it.baseY !== undefined ? it.baseY + oy : y + it.baseOffset));
           }
         }
+      } else if (it.kind === 'section-bracket') {
+        // Minimalist blueprint bracket in the left margin marking the active section region
+        const bx = Math.round(x) + 0.5;
+        const byTop = Math.round(y) + 0.5;
+        const byBot = Math.round(y + it.h + (it.botDy || 0) * ease) + 0.5;
+        const capW = 5;
+        ctx.strokeStyle = 'rgba(37, 99, 235, 0.52)';
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        if (it.capTop) {
+          ctx.moveTo(bx + capW, byTop);
+          ctx.lineTo(bx, byTop);
+        } else {
+          ctx.moveTo(bx, byTop);
+        }
+        ctx.lineTo(bx, Math.max(byTop + 6, byBot));
+        if (it.capBottom) {
+          ctx.lineTo(bx + capW, Math.max(byTop + 6, byBot));
+        }
+        ctx.stroke();
       } else if (it.kind === 'tick') {
         if (!it.expanded) {
           ctx.fillStyle = it.hovered ? '#15803d' : '#16a34a';
@@ -2799,13 +2970,110 @@
     }
   }
 
+  function captureCurrentSelectionScope(flatLines, allowRecentFallback = false) {
+    const selRects = getSelectionRects();
+    if (selRects.length > 0 && flatLines && flatLines.length > 0 && typeof Engine.extractSelectionScope === 'function') {
+      const scope = Engine.extractSelectionScope(flatLines, selRects);
+      if (scope) {
+        state.recentSelectionDraft = { scope, ts: Date.now() };
+        return scope;
+      }
+    }
+    if (allowRecentFallback && state.recentSelectionDraft && (Date.now() - state.recentSelectionDraft.ts) < 1200) {
+      return state.recentSelectionDraft.scope;
+    }
+    return null;
+  }
+
+  function appendSelectionActionButtons(validPages, edRect, selRects, spans, words, flatLines, toX, toY, liveChildren) {
+    if (!selRects || !selRects.length || !validPages || !validPages.length) return;
+    const selSpans = (spans && spans.length && words && words.length)
+      ? findSpansInSelection(spans, words, selRects)
+      : [];
+    const selDraft = (flatLines && flatLines.length && typeof Engine.extractSelectionScope === 'function')
+      ? Engine.extractSelectionScope(flatLines, selRects)
+      : null;
+    if (selDraft) {
+      state.recentSelectionDraft = { scope: selDraft, ts: Date.now() };
+    }
+    const showSectionBtn = Boolean(selDraft && selDraft.wordCount >= 3);
+    if (!selSpans.length && !showSectionBtn) return;
+
+    const firstSel = selRects[0];
+    let selPageRect = validPages[0]?.rect;
+    for (const vp of validPages) {
+      if (firstSel.top >= vp.rect.top - 20 && firstSel.top <= vp.rect.bottom + 20) {
+        selPageRect = vp.rect;
+        break;
+      }
+    }
+    if (!selPageRect) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'dm-sel-actions';
+    wrap.style.left = `${toX(Math.max(edRect.left + 8, selPageRect.left + 12))}px`;
+    wrap.style.top = `${toY(Math.max(selPageRect.top + 8, firstSel.top - 2))}px`;
+
+    if (selSpans.length > 0) {
+      const igBtn = document.createElement('button');
+      igBtn.className = 'dm-ignore-btn';
+      igBtn.type = 'button';
+      igBtn.textContent = selSpans.length > 1 ? `Ignore (${selSpans.length})` : 'Ignore';
+      igBtn.title = 'Ignore all highlighted schematic changes in your selection';
+      igBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      igBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        let added = 0;
+        for (const sp of selSpans) {
+          const sig = makeIgnoreSig(sp, words);
+          if (sig && !state.ignoredSigs.has(sig)) {
+            state.ignoredSigs.add(sig);
+            added++;
+          }
+        }
+        if (added > 0) {
+          Storage.set(STORAGE_KEY_IGNORED, [...state.ignoredSigs]);
+          showToast(`Ignored ${added} change${added > 1 ? 's' : ''} ✓`);
+          renderLiveEdit();
+        }
+      });
+      wrap.appendChild(igBtn);
+    }
+
+    if (showSectionBtn) {
+      const secBtn = document.createElement('button');
+      secBtn.className = 'dm-section-float-btn';
+      secBtn.type = 'button';
+      secBtn.textContent = 'Section';
+      secBtn.title = `Create a schematic for only this selected section (${selDraft.wordCount} words)`;
+      secBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      secBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openBlueprintModal({ mode: 'section', pendingSection: selDraft });
+      });
+      wrap.appendChild(secBtn);
+    }
+
+    liveChildren.push(wrap);
+  }
+
   function renderLiveEditInner() {
     const renderT0 = performance.now();
     state.hoverTargets = [];
     state.animBindings = [];
     const isLiveCanvasMode = state.viewMode === 'live' || state.viewMode === 'updated';
     const isExpandedMode = state.viewMode === 'updated';
-    if (state.isHidden || !isLiveCanvasMode || !state.targetText) {
+    const activeSection = state.sectionScope && state.sectionScope.targetText ? state.sectionScope : null;
+    const activeTargetText = activeSection ? activeSection.targetText : state.targetText;
+    if (state.isHidden || !isLiveCanvasMode) {
       clearLiveLayers();
       $hoverRoot.innerHTML = '';
       return;
@@ -2838,9 +3106,29 @@
       return;
     }
 
+    // Even when no whole-doc blueprint or section is loaded yet, keep the left-margin "Section" button
+    // live whenever the user highlights an area in Google Docs!
+    if (!activeTargetText) {
+      const selRectsOnly = getSelectionRects();
+      const liveOnlyChildren = [];
+      appendSelectionActionButtons(validPages, edRect, selRectsOnly, [], [], flatLines, toX, toY, liveOnlyChildren);
+      activeLiveLayer.replaceChildren(...liveOnlyChildren);
+      if (anchor) {
+        $liveLayer.innerHTML = '';
+        lastRenderedLayoutSig = getMountedCanvasSignature(anchor);
+      } else if ($scrollLive) {
+        $scrollLive.innerHTML = '';
+      }
+      $hoverRoot.innerHTML = '';
+      return;
+    }
+
     // Content-based DP cache: 0.00ms DP on hover, caret moves, scrolling, and identical repaints!
     const contentSig = computeWordStreamSig(flatLines);
-    const streamSig = `${state.semanticLenient ? 1 : 0}|${state.targetText.length}|${state.targetText.slice(0, 24)}|${contentSig}`;
+    const secCacheSig = activeSection
+      ? `SEC:${activeSection.startDocY}:${activeSection.endDocY}:${activeSection.wordCount}:${activeSection.targetText.length}:${activeSection.targetText.slice(0, 24)}`
+      : 'DOC';
+    const streamSig = `${secCacheSig}|${state.semanticLenient ? 1 : 0}|${activeTargetText.length}|${activeTargetText.slice(0, 24)}|${contentSig}`;
     let stream;
     let dpMs = 0;
     if (cachedStreamObj && cachedStreamSig === streamSig && cachedStreamObj.flatLinesLen === flatLines.length) {
@@ -2860,14 +3148,33 @@
       stream = cachedStreamObj;
     } else {
       const dpT0 = performance.now();
-      stream = Engine.alignVisibleCanvasToBlueprint(flatLines, state.targetText, {
-        semanticLenient: state.semanticLenient
+      stream = Engine.alignVisibleCanvasToBlueprint(flatLines, activeTargetText, {
+        semanticLenient: state.semanticLenient,
+        sectionScope: activeSection
       });
       dpMs = performance.now() - dpT0;
       recordPerfSample('dpSamples', dpMs);
       stream.flatLinesLen = flatLines.length;
       cachedStreamSig = streamSig;
       cachedStreamObj = stream;
+    }
+
+    // If the active section is currently scrolled off-screen, render zero marks on unrelated pages
+    // while keeping selection controls active so the user can re-scope anywhere!
+    if (activeSection && stream.sectionScopeResult && stream.sectionScopeResult.status === 'offscreen') {
+      updateLiveProgressMeter(stream);
+      const selRectsOff = getSelectionRects();
+      const offChildren = [];
+      appendSelectionActionButtons(validPages, edRect, selRectsOff, [], [], flatLines, toX, toY, offChildren);
+      activeLiveLayer.replaceChildren(...offChildren);
+      if (anchor) {
+        $liveLayer.innerHTML = '';
+        lastRenderedLayoutSig = getMountedCanvasSignature(anchor);
+      } else if ($scrollLive) {
+        $scrollLive.innerHTML = '';
+      }
+      $hoverRoot.innerHTML = '';
+      return;
     }
 
     const {
@@ -3054,7 +3361,25 @@
                     nextPara === firstInsPara &&
                     (prevPara !== firstInsPara || words[sp.slot - 1].fl !== words[sp.slot].fl)));
 
-              if (anchorBeforeNext) {
+              if (sp.anchorWordOverride) {
+                const ovW = sp.anchorWordOverride;
+                expansionReq = {
+                  key,
+                  source: 'hover',
+                  kind: 'insert',
+                  paraIdx: editParaIdx,
+                  page: ovW.fl.page,
+                  canvasEl: ovW.fl.canvasEl,
+                  pageRect: ovW.fl.rect,
+                  anchorWordIdx: -1,
+                  anchorAllWordIdx: ovW.allWordIdx,
+                  insertLine: ovW.fl,
+                  insertStartX: ovW.x + ovW.w,
+                  expandedText: previewWords.join(' '),
+                  noLeadingSpace: false,
+                  highlightFirstWord: false
+                };
+              } else if (anchorBeforeNext) {
                 const nextW = words[sp.slot];
                 expansionReq = {
                   key,
@@ -3675,7 +4000,13 @@
                 nextPara === firstInsPara &&
                 (prevPara !== firstInsPara || words[slot - 1].fl !== words[slot].fl)));
 
-          if (anchorBeforeNext) {
+          if (sp.anchorWordOverride) {
+            anchorWord = sp.anchorWordOverride;
+            anchorFl = anchorWord.fl;
+            localCx = anchorWord.x + anchorWord.w + 1.0;
+            localCTop = anchorWord.y - 1;
+            cH = anchorWord.h + 2;
+          } else if (anchorBeforeNext) {
             anchorWord = words[slot];
             anchorFl = anchorWord.fl;
             localCx = anchorWord.x - 3;
@@ -3852,6 +4183,58 @@
       }
     }
 
+    // 3c. Minimalist left-margin bracket showing the active Section Schematic region
+    if (activeSection && stream.sectionScopeResult && stream.sectionScopeResult.status !== 'offscreen') {
+      const bracketByPage = new Map();
+      const registerBracketLine = (fl, topY, botY) => {
+        if (!fl || !fl.page || !fl.rect) return;
+        let b = bracketByPage.get(fl.page.uid);
+        if (!b) {
+          b = { pageRect: fl.rect, minY: topY, maxY: botY, firstBaseY: fl.line.baseY, lastBaseY: fl.line.baseY };
+          bracketByPage.set(fl.page.uid, b);
+        } else {
+          if (topY < b.minY) { b.minY = topY; b.firstBaseY = fl.line.baseY; }
+          if (botY > b.maxY) { b.maxY = botY; b.lastBaseY = fl.line.baseY; }
+        }
+      };
+      if (words.length > 0) {
+        for (let wi = 0; wi < words.length; wi++) {
+          const w = words[wi];
+          registerBracketLine(w.fl, w.y - 2, w.y + w.h + 2);
+        }
+      } else if (stream.sectionScopeResult.isInlineEmpty && stream.sectionBeforeWord) {
+        const bw = stream.sectionBeforeWord;
+        registerBracketLine(bw.fl, bw.y - 2, bw.y + bw.h + 2);
+      } else if (missingGaps.length > 0) {
+        const refFl = missingGaps[0].afterLine || missingGaps[0].beforeLine;
+        if (refFl) {
+          const gp = resolveMissingGapPosition(missingGaps[0], bodyLeftX, bodyFirstIndent);
+          if (gp) registerBracketLine(refFl, gp.gapTop - refFl.rect.top - 2, gp.gapTop - refFl.rect.top + gp.cH + 2);
+        }
+      }
+      const pageUids = [...bracketByPage.keys()];
+      for (let pi = 0; pi < pageUids.length; pi++) {
+        const uid = pageUids[pi];
+        const b = bracketByPage.get(uid);
+        const topShift = getLowerBaseYShiftY(uid, b.firstBaseY);
+        const botShift = getLowerBaseYShiftY(uid, b.lastBaseY);
+        const bx = Math.max(16, (bodyLeftX || 96) - 18);
+        pushPageItem(uid, b.pageRect, {
+          kind: 'section-bracket',
+          x: bx,
+          y: b.minY,
+          w: 6,
+          h: Math.max(14, b.maxY - b.minY),
+          capTop: pi === 0 && !stream.sectionScopeResult.allowLeadSkip,
+          capBottom: pi === pageUids.length - 1 && !stream.sectionScopeResult.allowTrailSkip,
+          shiftMode: topShift > 0.5 ? 'shift' : 'none',
+          dx: 0,
+          dy: topShift,
+          botDy: Math.max(0, botShift - topShift)
+        });
+      }
+    }
+
     // Paint 1 crisp Retina canvas per visible page!
     lastPageDrawItems = pageItemsMap;
     for (const [uid, entry] of pageItemsMap.entries()) {
@@ -3859,52 +4242,9 @@
       liveChildren.push(canvas);
     }
 
-    // 3d. Selection Ignore button in left margin (where % tags used to be) when selected text has active edits!
+    // 3d. Selection Ignore + Section buttons in left margin when user highlights text!
     const selRects = getSelectionRects();
-    if (selRects.length > 0 && spans.length > 0) {
-      const selSpans = findSpansInSelection(spans, words, selRects);
-      if (selSpans.length > 0) {
-        const firstSel = selRects[0];
-        let selPageRect = validPages[0]?.rect;
-        for (const vp of validPages) {
-          if (firstSel.top >= vp.rect.top - 20 && firstSel.top <= vp.rect.bottom + 20) {
-            selPageRect = vp.rect;
-            break;
-          }
-        }
-        if (selPageRect) {
-          const btn = document.createElement('button');
-          btn.className = 'dm-ignore-btn';
-          btn.type = 'button';
-          btn.textContent = selSpans.length > 1 ? `Ignore (${selSpans.length})` : 'Ignore';
-          btn.title = 'Ignore all highlighted schematic changes in your selection';
-          btn.style.left = `${toX(Math.max(edRect.left + 8, selPageRect.left + 12))}px`;
-          btn.style.top = `${toY(Math.max(selPageRect.top + 8, firstSel.top - 2))}px`;
-          btn.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          });
-          btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            let added = 0;
-            for (const sp of selSpans) {
-              const sig = makeIgnoreSig(sp, words);
-              if (sig && !state.ignoredSigs.has(sig)) {
-                state.ignoredSigs.add(sig);
-                added++;
-              }
-            }
-            if (added > 0) {
-              Storage.set(STORAGE_KEY_IGNORED, [...state.ignoredSigs]);
-              showToast(`Ignored ${added} change${added > 1 ? 's' : ''} ✓`);
-              renderLiveEdit();
-            }
-          });
-          liveChildren.push(btn);
-        }
-      }
-    }
+    appendSelectionActionButtons(validPages, edRect, selRects, spans, words, flatLines, toX, toY, liveChildren);
 
     // Atomic DOM update with only ~2-4 canvas nodes total (instead of 250+ DOM divs!)
     activeLiveLayer.replaceChildren(...liveChildren);
@@ -3929,6 +4269,21 @@
   }
 
   function updateLiveProgressMeter(stream) {
+    if (state.sectionScope && state.sectionScope.targetText) {
+      if (stream && stream.sectionScopeResult && stream.sectionScopeResult.status === 'offscreen') {
+        $fill.style.width = `${state.lastSectionPct}%`;
+        $pct.textContent = `${state.lastSectionPct}%`;
+        return;
+      }
+      if (stream && stream.alignment && stream.alignment.stats) {
+        const st = stream.alignment.stats;
+        const pct = st.totalTarget > 0 ? Math.min(100, Math.round((st.matched / st.totalTarget) * 100)) : 100;
+        state.lastSectionPct = pct;
+        $fill.style.width = `${pct}%`;
+        $pct.textContent = `${pct}%`;
+      }
+      return;
+    }
     if (state.fullBlueprint) {
       let matched = 0, total = 0;
       state.fullBlueprint.blocks.forEach((blk, idx) => {
@@ -4021,9 +4376,12 @@
     const cRect = caretEl.getBoundingClientRect();
     if (!cRect || cRect.height < 6 || cRect.top < edRect.top || cRect.top > edRect.bottom) return null;
 
-    const { words, bodyLines, targetTokens, missingGaps, allowLeadSkip, allowTrailSkip } = stream;
+    const { words, bodyLines, targetTokens, missingGaps, allowLeadSkip, allowTrailSkip, sectionScopeResult, sectionBeforeWord, sectionAfterWord } = stream;
+    if (sectionScopeResult && sectionScopeResult.status === 'offscreen') return null;
     const { effAlignment: alignment, ignoredWordIdxSet, ignoredTargetIdxSet } = buildIgnoredFilteredAlignment(stream);
     const cursorMidY = cRect.top + cRect.height / 2;
+
+    const scopedLineSet = sectionScopeResult ? new Set(words.map(w => w.fl)) : null;
 
     // 1. Find the visible text line matching the caret's vertical center
     let hitLine = null;
@@ -4035,6 +4393,52 @@
         bestDy = dy;
         hitLine = fl;
       }
+    }
+
+    // Special case: user wiped a mid-paragraph section cleanly so `words.length === 0` on `sectionBeforeWord.fl`
+    if (sectionScopeResult && sectionScopeResult.isInlineEmpty && hitLine && sectionBeforeWord && hitLine === sectionBeforeWord.fl) {
+      const localX = cRect.left - hitLine.rect.left;
+      const minX = sectionBeforeWord.x + sectionBeforeWord.w - 3;
+      const maxX = sectionAfterWord && sectionAfterWord.fl === hitLine ? (sectionAfterWord.x + 3) : Infinity;
+      if (localX >= minX && localX <= maxX) {
+        const ghost = Engine.getCursorGhostFromAlignment([], alignment, 0, false, {
+          onBlankLine: false,
+          targetTokens
+        });
+        if (ghost && ghost.ghostText) {
+          return {
+            mode: 'inline',
+            paraIdx: ghost.ghostParaIdx,
+            rawLen: ghost.ghostText.length,
+            ghostTokens: ghost.ghostTokens || [],
+            prefixTrim: 0,
+            needsLeadingSpace: !ghost.noLeadingSpace,
+            caretPos: { left: cRect.left, top: cRect.top, height: cRect.height },
+            skipWordIdx: -1,
+            activeTypingWordIdx: -1,
+            expansionReq: {
+              key: `cursor:${ghost.ghostParaIdx}:inline-empty`,
+              source: 'cursor',
+              kind: 'cursor',
+              paraIdx: ghost.ghostParaIdx,
+              page: hitLine.page,
+              canvasEl: hitLine.canvasEl,
+              pageRect: hitLine.rect,
+              anchorWordIdx: -1,
+              anchorAllWordIdx: sectionBeforeWord.allWordIdx,
+              insertLine: hitLine,
+              insertStartX: localX + 1.5,
+              expandedText: ghost.ghostText,
+              noLeadingSpace: true,
+              highlightFirstWord: true,
+              caretLocalX: localX,
+              caretLocalTop: cRect.top - hitLine.rect.top,
+              caretLocalH: cRect.height
+            }
+          };
+        }
+      }
+      return null;
     }
 
     // 2. If caret is on a BLANK LINE, check missing-paragraph gaps FIRST, then trailing blank line!
@@ -4091,7 +4495,7 @@
         if (fl.screenBottom <= cursorMidY + 4) prevLine = fl;
         else break;
       }
-      if (prevLine) {
+      if (prevLine && (!scopedLineSet || scopedLineSet.has(prevLine))) {
         const pitch = prevLine.page.linePitch || 32;
         const dy = cursorMidY - ((prevLine.screenTop + prevLine.screenBottom) / 2);
         if (dy > pitch * 0.45 && dy < pitch * 2.4) {
@@ -4151,9 +4555,17 @@
       return null;
     }
 
-    // 3. Caret is on an existing text line `hitLine` — locate exact `cursorSlot` with generous
-    //    whitespace-aware edge tolerances so BOTH "Micha| and" and "Micha |and" map cleanly to slot = i+1!
+    // 3. Caret is on an existing text line `hitLine` — in Section mode, ignore lines/regions outside the active section!
     const localCursorX = cRect.left - hitLine.rect.left;
+    if (sectionScopeResult) {
+      if (!scopedLineSet || !scopedLineSet.has(hitLine)) return null;
+      if (sectionBeforeWord && sectionBeforeWord.fl === hitLine && localCursorX < sectionBeforeWord.x + sectionBeforeWord.w - 1.5) {
+        return null;
+      }
+      if (sectionAfterWord && sectionAfterWord.fl === hitLine && localCursorX > sectionAfterWord.x + 1.5) {
+        return null;
+      }
+    }
     const hitBodyLineIdx = bodyLines.indexOf(hitLine);
     let cursorSlot = 0;
     let touchedWord = false;
@@ -4723,9 +5135,49 @@
     sheet.classList.add('visible');
   }
 
+  function syncSectionToolbarUi() {
+    const active = Boolean(state.sectionScope && state.sectionScope.targetText);
+    if ($sectionBtn) {
+      $sectionBtn.classList.toggle('section-active', active);
+      $sectionBtn.title = active
+        ? `Section schematic active (${state.sectionScope.wordCount || 0} words) — click to edit, or highlight new text to re-scope`
+        : 'Highlight an area in your doc, then click Section to make a schematic for only that section';
+    }
+    if ($sectionClearBtn) {
+      $sectionClearBtn.style.display = active ? 'inline-block' : 'none';
+    }
+  }
+
+  async function clearSectionScope(showFeedback = true) {
+    state.sectionScope = null;
+    state.lastSectionPct = 0;
+    invalidateStreamCache();
+    syncSectionToolbarUi();
+    await Storage.set(STORAGE_KEY_SECTION, null);
+    if (state.targetText) {
+      rebuildFullBlueprint();
+    } else {
+      state.fullBlueprint = null;
+      $fill.style.width = '0%';
+      $pct.textContent = '0%';
+      $movesBtn.style.display = 'none';
+      $movesPop.classList.remove('open');
+    }
+    if (!state.isHidden) renderCurrentMode();
+    if (showFeedback) {
+      showToast(state.targetText ? 'Section cleared — back to whole doc' : 'Section cleared');
+    }
+  }
+
   function rebuildFullBlueprint() {
     invalidateStreamCache();
     state.liveParaOverrides.clear();
+    if (state.sectionScope && state.sectionScope.targetText) {
+      state.fullBlueprint = null;
+      $movesBtn.style.display = 'none';
+      $movesPop.classList.remove('open');
+      return;
+    }
     const src = state.modelText || extractModelChunkFallback();
     if (!src || !state.targetText) return;
     state.modelText = src;
@@ -5185,7 +5637,7 @@
     try { document.documentElement.removeAttribute('data-docmatica-modal-open'); } catch (_) {}
   }
 
-  function openBlueprintModal() {
+  function openBlueprintModal(opts = {}) {
     // Immediately clear any active hover expansion so nothing stays popped behind the modal
     const hadHover = Boolean(state.activeHoverKey || (state.activeLayout && state.activeLayout.source === 'hover'));
     state.activeHoverKey = null;
@@ -5207,14 +5659,50 @@
       renderLiveEdit();
     }
 
+    const { flatLines } = getLiveFlatLines();
+    const liveSel = opts.pendingSection || captureCurrentSelectionScope(flatLines, opts.mode === 'section');
+    const activeSec = state.sectionScope && state.sectionScope.targetText ? state.sectionScope : null;
+    // Locked section candidate: newly selected area takes priority over an older active section
+    const lockedSection = liveSel || activeSec || null;
+    const isNewSelection = Boolean(liveSel);
+
+    let activeTab = 'whole';
+    if (opts.mode === 'section' && lockedSection) {
+      activeTab = 'section';
+    } else if (opts.mode !== 'whole') {
+      if (activeSec && !liveSel) activeTab = 'section';
+      else if (liveSel && liveSel.wordCount >= 3 && !state.targetText) activeTab = 'section';
+    }
+
+    let draftWhole = state.targetText || '';
+    // If editing the already-active section (no new selection), pre-fill its target text;
+    // if locking a brand-new selection, start empty so user can immediately Cmd+V the new schematic!
+    let draftSection = (!isNewSelection && activeSec) ? (activeSec.targetText || '') : '';
+
     try { document.documentElement.setAttribute('data-docmatica-modal-open', '1'); } catch (_) {}
+    const secTabLabel = lockedSection
+      ? (isNewSelection ? `Selected section (${lockedSection.wordCount}w)` : `Current section (${lockedSection.wordCount || 0}w)`)
+      : 'Selected section (highlight text first)';
+
     $modalRoot.innerHTML = `
       <div class="dm-modal-bg" id="dm-modal-bg">
         <div class="dm-modal">
-          <h2>Target blueprint <span style="font-size:11px;font-weight:400;color:#737373;margin-left:4px;">v${VERSION}</span></h2>
-          <p>Paste your target draft below to project a live tracing overlay onto this document. Stored locally per document.</p>
-          <textarea id="dm-modal-ta" placeholder="Paste your revised draft here...">${escapeHtml(state.targetText)}</textarea>
+          <h2 id="dm-modal-title">Target blueprint <span style="font-size:11px;font-weight:400;color:#737373;margin-left:4px;">v${VERSION}</span></h2>
+          <p id="dm-modal-desc"></p>
+          <div class="dm-modal-tabs">
+            <button type="button" class="dm-modal-tab" id="dm-tab-whole">Whole doc</button>
+            <button type="button" class="dm-modal-tab is-section" id="dm-tab-section" ${lockedSection ? '' : 'disabled'}>${escapeHtml(secTabLabel)}</button>
+          </div>
+          <div class="dm-section-card" id="dm-section-card" style="display:none">
+            <div class="dm-section-card-head">
+              <span id="dm-section-card-label"></span>
+              <span style="font-weight:400;color:#2563eb;">Rest of doc untouched</span>
+            </div>
+            <div class="dm-section-card-quote" id="dm-section-card-quote"></div>
+          </div>
+          <textarea id="dm-modal-ta" placeholder="Paste your revised draft here..."></textarea>
           <div class="dm-modal-btns">
+            <button class="dm-btn" id="dm-m-clear-sec" style="display:none;margin-right:auto;">Clear section</button>
             <button class="dm-btn" id="dm-m-preset">Load sample</button>
             <button class="dm-btn" id="dm-m-cancel">Cancel</button>
             <button class="dm-btn primary" id="dm-m-apply">Apply blueprint</button>
@@ -5224,7 +5712,54 @@
     `;
     const bg = $modalRoot.querySelector('#dm-modal-bg');
     const ta = $modalRoot.querySelector('#dm-modal-ta');
+    const titleEl = $modalRoot.querySelector('#dm-modal-title');
+    const descEl = $modalRoot.querySelector('#dm-modal-desc');
+    const tabWhole = $modalRoot.querySelector('#dm-tab-whole');
+    const tabSection = $modalRoot.querySelector('#dm-tab-section');
+    const secCard = $modalRoot.querySelector('#dm-section-card');
+    const secCardLabel = $modalRoot.querySelector('#dm-section-card-label');
+    const secCardQuote = $modalRoot.querySelector('#dm-section-card-quote');
+    const clearSecBtn = $modalRoot.querySelector('#dm-m-clear-sec');
+    const presetBtn = $modalRoot.querySelector('#dm-m-preset');
     const applyBtn = $modalRoot.querySelector('#dm-m-apply');
+
+    const syncModalTab = (nextTab) => {
+      if (nextTab === 'section' && !lockedSection) return;
+      activeTab = nextTab;
+      const isSec = activeTab === 'section';
+      tabWhole.classList.toggle('active', !isSec);
+      tabSection.classList.toggle('active', isSec);
+      titleEl.innerHTML = `${isSec ? 'Section schematic' : 'Target blueprint'} <span style="font-size:11px;font-weight:400;color:#737373;margin-left:4px;">v${VERSION}</span>`;
+      descEl.textContent = isSec
+        ? 'Paste the target schematic for ONLY your selected area. Everything outside this section stays clean and unmarked.'
+        : 'Paste your target draft below to project a live tracing overlay onto the whole document. Stored locally per document.';
+      if (isSec && lockedSection) {
+        secCard.style.display = 'block';
+        secCardLabel.textContent = `${isNewSelection ? 'Selected area' : 'Active section'} · ${lockedSection.wordCount || 0} words`;
+        secCardQuote.textContent = lockedSection.preview ? `“${lockedSection.preview}”` : '';
+        ta.placeholder = 'Paste your target schematic for ONLY this selected section...';
+        ta.value = draftSection;
+        presetBtn.style.display = 'none';
+        clearSecBtn.style.display = activeSec ? 'inline-block' : 'none';
+        applyBtn.textContent = 'Apply section';
+      } else {
+        secCard.style.display = 'none';
+        ta.placeholder = 'Paste your revised draft here...';
+        ta.value = draftWhole;
+        presetBtn.style.display = 'inline-block';
+        clearSecBtn.style.display = activeSec ? 'inline-block' : 'none';
+        applyBtn.textContent = 'Apply blueprint';
+      }
+      ta.focus();
+    };
+
+    ta.addEventListener('input', () => {
+      if (activeTab === 'section') draftSection = ta.value;
+      else draftWhole = ta.value;
+    });
+    tabWhole.addEventListener('click', () => syncModalTab('whole'));
+    tabSection.addEventListener('click', () => syncModalTab('section'));
+    syncModalTab(activeTab);
 
     // Keep all modal pointer/keyboard/clipboard events isolated from Google Docs and our own hover layer
     const stopModalBubble = (e) => { e.stopPropagation(); };
@@ -5235,14 +5770,51 @@
     const doApply = async () => {
       const txt = ta.value.trim();
       if (!txt) return;
-      const changed = txt !== state.targetText;
+      if (activeTab === 'section' && lockedSection) {
+        const nextSection = {
+          targetText: txt,
+          selectedText: lockedSection.selectedText || '',
+          beforeAnchor: lockedSection.beforeAnchor || [],
+          afterAnchor: lockedSection.afterAnchor || [],
+          innerHead: lockedSection.innerHead || [],
+          innerTail: lockedSection.innerTail || [],
+          startsAtDocTop: Boolean(lockedSection.startsAtDocTop),
+          endsAtDocBottom: Boolean(lockedSection.endsAtDocBottom),
+          startDocY: typeof lockedSection.startDocY === 'number' ? lockedSection.startDocY : 0,
+          endDocY: typeof lockedSection.endDocY === 'number' ? lockedSection.endDocY : 0,
+          wordCount: lockedSection.wordCount || 0,
+          preview: lockedSection.preview || ''
+        };
+        const changed = !activeSec || activeSec.targetText !== txt || isNewSelection;
+        state.sectionScope = nextSection;
+        state.lastSectionPct = 0;
+        state.didAutoRepaint = false;
+        if (changed) {
+          state.ignoredSigs.clear();
+          await Storage.set(STORAGE_KEY_IGNORED, []);
+        }
+        await Storage.set(STORAGE_KEY_SECTION, nextSection);
+        syncSectionToolbarUi();
+        closeBlueprintModal();
+        rebuildFullBlueprint();
+        requestCanvasSnapshot();
+        renderCurrentMode();
+        showToast('Section schematic applied ✓');
+        return;
+      }
+
+      const changed = txt !== state.targetText || Boolean(state.sectionScope);
       state.targetText = txt;
+      state.sectionScope = null;
+      state.lastSectionPct = 0;
       state.didAutoRepaint = false;
       if (changed) {
         state.ignoredSigs.clear();
         await Storage.set(STORAGE_KEY_IGNORED, []);
       }
+      await Storage.set(STORAGE_KEY_SECTION, null);
       await Storage.set(STORAGE_KEY_BP, txt);
+      syncSectionToolbarUi();
       closeBlueprintModal();
       rebuildFullBlueprint();
       requestCanvasSnapshot();
@@ -5250,12 +5822,19 @@
       showToast('Blueprint updated ✓');
     };
 
+    clearSecBtn.addEventListener('click', async () => {
+      closeBlueprintModal();
+      await clearSectionScope(true);
+    });
     $modalRoot.querySelector('#dm-m-cancel').addEventListener('click', () => { closeBlueprintModal(); });
     bg.addEventListener('click', (e) => {
       if (e.target.id === 'dm-modal-bg') closeBlueprintModal();
     });
-    $modalRoot.querySelector('#dm-m-preset').addEventListener('click', () => {
-      if (Defaults?.presets?.[0]) ta.value = Defaults.presets[0].text;
+    presetBtn.addEventListener('click', () => {
+      if (Defaults?.presets?.[0]) {
+        ta.value = Defaults.presets[0].text;
+        draftWhole = ta.value;
+      }
       ta.focus();
     });
     applyBtn.addEventListener('click', doApply);
@@ -5314,8 +5893,42 @@
   $movesBtn.addEventListener('click', () => {
     $movesPop.classList.toggle('open');
   });
-  shadow.getElementById('dm-bp-btn').addEventListener('click', () => {
-    openBlueprintModal();
+  let pendingSectionFromMousedown = null;
+  $sectionBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const { flatLines } = getLiveFlatLines();
+    pendingSectionFromMousedown = captureCurrentSelectionScope(flatLines, true);
+  });
+  $sectionBtn.addEventListener('click', () => {
+    const { flatLines } = getLiveFlatLines();
+    const sel = pendingSectionFromMousedown || captureCurrentSelectionScope(flatLines, true);
+    pendingSectionFromMousedown = null;
+    if (sel) {
+      openBlueprintModal({ mode: 'section', pendingSection: sel });
+    } else if (state.sectionScope && state.sectionScope.targetText) {
+      openBlueprintModal({ mode: 'section' });
+    } else {
+      showToast('Highlight text in your doc first, then click Section', 2200);
+    }
+  });
+  $sectionClearBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  $sectionClearBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    clearSectionScope(true);
+  });
+  let pendingBpSelFromMousedown = null;
+  const $bpBtn = shadow.getElementById('dm-bp-btn');
+  $bpBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const { flatLines } = getLiveFlatLines();
+    pendingBpSelFromMousedown = captureCurrentSelectionScope(flatLines, false);
+  });
+  $bpBtn.addEventListener('click', () => {
+    const sel = pendingBpSelFromMousedown;
+    pendingBpSelFromMousedown = null;
+    openBlueprintModal(sel ? { pendingSection: sel } : {});
   });
   $hideBtn.addEventListener('click', () => setHidden(true));
 
@@ -5561,10 +6174,13 @@
           const preset = Defaults?.presets?.[0];
           if (preset) {
             state.targetText = preset.text;
+            state.sectionScope = null;
             state.didAutoRepaint = false;
             state.ignoredSigs.clear();
+            Storage.set(STORAGE_KEY_SECTION, null);
             Storage.set(STORAGE_KEY_IGNORED, []);
             Storage.set(STORAGE_KEY_BP, preset.text);
+            syncSectionToolbarUi();
             rebuildFullBlueprint();
             if (state.isHidden) setHidden(false);
             requestCanvasSnapshot();
@@ -5573,10 +6189,13 @@
           }
         } else if (msg.type === 'DOCMATICA_SET_BLUEPRINT' && msg.text) {
           state.targetText = msg.text;
+          state.sectionScope = null;
           state.didAutoRepaint = false;
           state.ignoredSigs.clear();
+          Storage.set(STORAGE_KEY_SECTION, null);
           Storage.set(STORAGE_KEY_IGNORED, []);
           Storage.set(STORAGE_KEY_BP, msg.text);
+          syncSectionToolbarUi();
           rebuildFullBlueprint();
           if (state.isHidden) setHidden(false);
           requestCanvasSnapshot();
@@ -5589,12 +6208,17 @@
 
   (async function boot() {
     bindToolsMenuObserver();
-    const [savedBp, savedSemantic, savedIgnored] = await Promise.all([
+    const [savedBp, savedSection, savedSemantic, savedIgnored] = await Promise.all([
       Storage.get(STORAGE_KEY_BP),
+      Storage.get(STORAGE_KEY_SECTION),
       Storage.get(STORAGE_KEY_SEMANTIC),
       Storage.get(STORAGE_KEY_IGNORED)
     ]);
     if (savedBp) state.targetText = savedBp;
+    if (savedSection && typeof savedSection === 'object' && savedSection.targetText) {
+      state.sectionScope = savedSection;
+    }
+    syncSectionToolbarUi();
     if (Array.isArray(savedIgnored)) state.ignoredSigs = new Set(savedIgnored);
     if (typeof savedSemantic === 'boolean') {
       setSemanticLenient(savedSemantic, false);

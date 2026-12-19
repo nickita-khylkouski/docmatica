@@ -2374,13 +2374,19 @@
     };
   }
 
-  function alignVisibleCanvasToBlueprint(flatLines, targetText, opts = {}) {
-    const { targetParas, targetTokens, rarePos, uniqueStrictIdx } = buildTargetTokenStream(targetText);
-    const chromeSet = classifyPageChromeLines(flatLines, targetParas);
+  function getWordDocY(w) {
+    if (!w || !w.fl) return 0;
+    const tileTop = typeof w.fl.page?.tileTopPx === 'number' ? w.fl.page.tileTopPx : 0;
+    const baseY = typeof w.baseY === 'number' ? w.baseY : (w.fl.line?.baseY || 0);
+    return tileTop + baseY;
+  }
+
+  function buildBodyWordStream(flatLines, targetParas) {
+    const chromeSet = classifyPageChromeLines(flatLines, targetParas || []);
     const bodyLeftX = estimateBodyLeftX(flatLines, chromeSet);
 
     const bodyLines = [];
-    const words = [];
+    const allWords = [];
     for (let li = 0; li < flatLines.length; li++) {
       if (chromeSet.has(li)) continue;
       const fl = flatLines[li];
@@ -2388,7 +2394,7 @@
       bodyLines.push(fl);
       for (let wi = 0; wi < fl.line.words.length; wi++) {
         const w = fl.line.words[wi];
-        words.push({
+        allWords.push({
           text: w.text,
           strict: normStrict(w.text),
           loose: normLoose(w.text),
@@ -2401,26 +2407,488 @@
           fontSize: w.fontSize || fl.line.fontSize,
           fl,
           bodyLineIdx,
-          wordIdxInLine: wi
+          wordIdxInLine: wi,
+          allWordIdx: allWords.length
         });
       }
     }
+    return { chromeSet, bodyLeftX, bodyLines, allWords };
+  }
+
+  function extractSelectionScope(flatLines, selRects) {
+    if (!flatLines || !flatLines.length || !selRects || !selRects.length) return null;
+    const { bodyLines, allWords } = buildBodyWordStream(flatLines, []);
+    if (!allWords.length) return null;
+
+    let firstIdx = -1;
+    let lastIdx = -1;
+    for (let i = 0; i < allWords.length; i++) {
+      const w = allWords[i];
+      if (!w || !w.fl || !w.fl.rect) continue;
+      const x1 = w.fl.rect.left + w.x;
+      const y1 = w.fl.rect.top + w.y;
+      const x2 = x1 + w.w;
+      const y2 = y1 + w.h;
+      const midY = (y1 + y2) * 0.5;
+      let hit = false;
+      for (let ri = 0; ri < selRects.length; ri++) {
+        const sr = selRects[ri];
+        const ovX = Math.min(x2, sr.right) - Math.max(x1, sr.left);
+        const ovY = Math.min(y2, sr.bottom) - Math.max(y1, sr.top);
+        const vHit = ovY >= Math.min(w.h, sr.height) * 0.32 || (midY >= sr.top - 1.5 && midY <= sr.bottom + 1.5);
+        const hHit = ovX >= Math.min(Math.max(2, w.w * 0.35), 6);
+        if (vHit && hHit) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) {
+        if (firstIdx < 0) firstIdx = i;
+        lastIdx = i;
+      }
+    }
+    if (firstIdx < 0 || lastIdx < firstIdx) return null;
+
+    const selectedWords = allWords.slice(firstIdx, lastIdx + 1);
+    const toAnchorTok = (w) => ({ strict: w.strict, loose: w.loose });
+    const beforeAnchor = allWords.slice(Math.max(0, firstIdx - 12), firstIdx).map(toAnchorTok);
+    const afterAnchor = allWords.slice(lastIdx + 1, Math.min(allWords.length, lastIdx + 13)).map(toAnchorTok);
+    const innerHead = selectedWords.slice(0, 8).map(toAnchorTok);
+    const innerTail = selectedWords.slice(Math.max(0, selectedWords.length - 8)).map(toAnchorTok);
 
     const firstFl = bodyLines[0] || null;
     const lastFl = bodyLines[bodyLines.length - 1] || null;
-    const allowLeadSkip = !!(firstFl && (firstFl.page.tileTopPx || 0) > 200);
-    const allowTrailSkip = !!(
+    const viewportTopScrolled = !!(firstFl && (firstFl.page.tileTopPx || 0) > 200);
+    const viewportBottomClipped = !!(lastFl && lastFl.line.baseY >= (lastFl.page.height || 1056) - 165);
+    const startsAtDocTop = firstIdx === 0 && !viewportTopScrolled;
+    const endsAtDocBottom = lastIdx === allWords.length - 1 && !viewportBottomClipped;
+
+    // Reconstruct selected text preserving paragraph breaks for readability/fallback
+    const selParts = [];
+    for (let i = 0; i < selectedWords.length; i++) {
+      const w = selectedWords[i];
+      if (i > 0) {
+        const prev = selectedWords[i - 1];
+        if (prev.fl !== w.fl) {
+          const samePage = prev.fl.page.uid === w.fl.page.uid;
+          const pitch = w.fl.page.linePitch || 28;
+          const vGap = samePage ? (w.fl.line.baseY - prev.fl.line.baseY) : 0;
+          if (samePage && vGap > pitch * 1.38) {
+            selParts.push('\n\n');
+          } else {
+            selParts.push(' ');
+          }
+        } else {
+          selParts.push(' ');
+        }
+      }
+      selParts.push(w.text);
+    }
+    const selectedText = selParts.join('');
+    const preview = selectedWords.length <= 12
+      ? selectedWords.map(w => w.text).join(' ')
+      : `${selectedWords.slice(0, 5).map(w => w.text).join(' ')} … ${selectedWords.slice(-5).map(w => w.text).join(' ')}`;
+
+    return {
+      selectedText,
+      beforeAnchor,
+      afterAnchor,
+      innerHead,
+      innerTail,
+      startsAtDocTop,
+      endsAtDocBottom,
+      startDocY: Math.round(getWordDocY(allWords[firstIdx])),
+      endDocY: Math.round(getWordDocY(allWords[lastIdx])),
+      wordCount: selectedWords.length,
+      preview,
+      firstIdx,
+      lastIdx
+    };
+  }
+
+  function findAnchorCandidates(allWords, anchor, mode) {
+    if (!allWords || !allWords.length || !anchor || !anchor.length) return [];
+    const m = anchor.length;
+    const isBefore = mode === 'before';
+    const edgeTok0 = isBefore ? anchor[m - 1] : anchor[0];
+    const edgeTok1 = m >= 2 ? (isBefore ? anchor[m - 2] : anchor[1]) : null;
+    const cands = [];
+
+    for (let pos = 0; pos < allWords.length; pos++) {
+      const w0 = allWords[pos];
+      const d0Exact = w0.strict === edgeTok0.strict;
+      const d0Loose = d0Exact || (Boolean(edgeTok0.loose) && w0.loose === edgeTok0.loose);
+      let d1Loose = false;
+      if (!d0Loose && edgeTok1) {
+        const adjPos = isBefore ? pos - 1 : pos + 1;
+        if (adjPos >= 0 && adjPos < allWords.length) {
+          const w1 = allWords[adjPos];
+          d1Loose = w1.strict === edgeTok1.strict || (Boolean(edgeTok1.loose) && w1.loose === edgeTok1.loose);
+        }
+      }
+      if (!d0Loose && !d1Loose) continue;
+
+      const avail = isBefore ? pos + 1 : allWords.length - pos;
+      const maxK = Math.min(m, avail);
+      // Only allow shortened comparison if truly clipped at the viewport edge
+      if (maxK < m) {
+        const atClipEdge = isBefore ? (pos === maxK - 1) : (pos === allWords.length - maxK);
+        if (!atClipEdge || maxK < Math.min(m, 2)) continue;
+      }
+
+      let score = 0;
+      let matches = 0;
+      let d1Hit = false;
+      for (let d = 0; d < maxK; d++) {
+        const aTok = isBefore ? anchor[m - 1 - d] : anchor[d];
+        const wIdx = isBefore ? pos - d : pos + d;
+        const wTok = allWords[wIdx];
+        const weight = 1 + 1.5 / (d + 1);
+        const isContent = Boolean(aTok.loose && aTok.loose.length >= 4 && !STOP_WORDS.has(aTok.loose));
+        if (wTok.strict === aTok.strict) {
+          score += (3.0 + (isContent ? 0.9 : 0)) * weight;
+          matches++;
+          if (d === 1) d1Hit = true;
+        } else if (aTok.loose && wTok.loose === aTok.loose) {
+          score += (2.2 + (isContent ? 0.6 : 0)) * weight;
+          matches++;
+          if (d === 1) d1Hit = true;
+        } else if (d >= 1 && maxK >= 4) {
+          const pLeft = wIdx - 1;
+          const pRight = wIdx + 1;
+          const hitShift =
+            (pLeft >= 0 && ((allWords[pLeft].strict === aTok.strict) || (aTok.loose && allWords[pLeft].loose === aTok.loose))) ||
+            (pRight < allWords.length && ((allWords[pRight].strict === aTok.strict) || (aTok.loose && allWords[pRight].loose === aTok.loose)));
+          if (hitShift) score += 0.75 * weight;
+        }
+      }
+
+      let pass = false;
+      if (maxK === 1) {
+        pass = d0Loose && m === 1;
+      } else if (maxK === 2) {
+        pass = d0Loose && matches === 2;
+      } else {
+        pass = (d0Loose || d1Hit) && matches >= Math.max(3, Math.ceil(maxK * 0.62));
+      }
+      if (!pass) continue;
+
+      // Slight preference when edge token matched directly
+      if (d0Exact) score += 1.5;
+      else if (d0Loose) score += 0.7;
+
+      cands.push({
+        pos,
+        score,
+        matches,
+        maxK,
+        d0Loose,
+        docY: getWordDocY(allWords[pos])
+      });
+    }
+
+    cands.sort((a, b) => b.score - a.score);
+    return cands.slice(0, 8);
+  }
+
+  function resolveSectionWordRange(allWords, bodyLines, sectionSpec, targetTokens) {
+    if (!sectionSpec) return null;
+    const firstFl = bodyLines[0] || null;
+    const lastFl = bodyLines[bodyLines.length - 1] || null;
+    const viewportTopScrolled = !!(firstFl && (firstFl.page.tileTopPx || 0) > 200);
+    const viewportBottomClipped = !!(lastFl && lastFl.line.baseY >= (lastFl.page.height || 1056) - 165);
+
+    const beforeCands = findAnchorCandidates(allWords, sectionSpec.beforeAnchor, 'before');
+    const afterCands = findAnchorCandidates(allWords, sectionSpec.afterAnchor, 'after');
+
+    if (sectionSpec.startsAtDocTop && !viewportTopScrolled) {
+      beforeCands.unshift({
+        pos: -1,
+        score: 85,
+        matches: 12,
+        maxK: 12,
+        d0Loose: true,
+        isDocEdge: true,
+        docY: sectionSpec.startDocY || 0
+      });
+    }
+    if (sectionSpec.endsAtDocBottom && !viewportBottomClipped) {
+      afterCands.unshift({
+        pos: allWords.length,
+        score: 85,
+        matches: 12,
+        maxK: 12,
+        d0Loose: true,
+        isDocEdge: true,
+        docY: sectionSpec.endDocY || 0
+      });
+    }
+
+    const refContentSet = new Set();
+    for (const tk of targetTokens || []) {
+      if (tk && tk.loose && tk.loose.length >= 4 && !STOP_WORDS.has(tk.loose)) refContentSet.add(tk.loose);
+    }
+    for (const tk of sectionSpec.innerHead || []) {
+      if (tk && tk.loose && tk.loose.length >= 4 && !STOP_WORDS.has(tk.loose)) refContentSet.add(tk.loose);
+    }
+    for (const tk of sectionSpec.innerTail || []) {
+      if (tk && tk.loose && tk.loose.length >= 4 && !STOP_WORDS.has(tk.loose)) refContentSet.add(tk.loose);
+    }
+
+    const targetStartY = typeof sectionSpec.startDocY === 'number' ? sectionSpec.startDocY : 0;
+    const targetEndY = typeof sectionSpec.endDocY === 'number' ? sectionSpec.endDocY : targetStartY;
+
+    // Case 1: Both boundaries found on screen
+    if (beforeCands.length > 0 && afterCands.length > 0) {
+      let bestPair = null;
+      let bestScore = -Infinity;
+      for (const b of beforeCands) {
+        for (const a of afterCands) {
+          if (a.pos < b.pos + 1) continue;
+          const yPen =
+            0.004 * Math.abs((b.docY || 0) - targetStartY) +
+            0.004 * Math.abs((a.docY || 0) - targetEndY);
+          let overlapBonus = 0;
+          if (refContentSet.size > 0 && a.pos > b.pos + 1) {
+            const seen = new Set();
+            const spanLimit = Math.min(a.pos, b.pos + 1 + 200);
+            for (let wi = b.pos + 1; wi < spanLimit; wi++) {
+              const l = allWords[wi].loose;
+              if (l && refContentSet.has(l) && !seen.has(l)) {
+                seen.add(l);
+                overlapBonus += 0.8;
+                if (overlapBonus >= 12) break;
+              }
+            }
+          }
+          const pairScore = b.score + a.score + overlapBonus - yPen;
+          if (pairScore > bestScore) {
+            bestScore = pairScore;
+            bestPair = { b, a };
+          }
+        }
+      }
+      if (bestPair) {
+        return {
+          status: 'visible',
+          startIdx: bestPair.b.pos + 1,
+          endIdx: bestPair.a.pos - 1,
+          allowLeadSkip: false,
+          allowTrailSkip: false,
+          beforeWordIdx: bestPair.b.pos,
+          afterWordIdx: bestPair.a.pos
+        };
+      }
+    }
+
+    // Case 2: Only start boundary found (end scrolled off bottom or afterAnchor edited)
+    if (beforeCands.length > 0) {
+      let bestB = beforeCands[0];
+      let bestBScore = -Infinity;
+      for (const b of beforeCands) {
+        const sc = b.score - 0.004 * Math.abs((b.docY || 0) - targetStartY);
+        if (sc > bestBScore) { bestBScore = sc; bestB = b; }
+      }
+      const startIdx = bestB.pos + 1;
+      if (!viewportBottomClipped) {
+        // Try clamping the end via innerTail or target's trailing tokens if afterAnchor was edited
+        const tailProbe = (sectionSpec.innerTail && sectionSpec.innerTail.length >= 3)
+          ? sectionSpec.innerTail
+          : (targetTokens || []).slice(-6).map(t => ({ strict: t.strict, loose: t.loose }));
+        const tailHits = findAnchorCandidates(allWords, tailProbe, 'before').filter(c => c.pos >= startIdx);
+        if (tailHits.length > 0) {
+          return {
+            status: 'visible',
+            startIdx,
+            endIdx: tailHits[0].pos,
+            allowLeadSkip: false,
+            allowTrailSkip: false,
+            beforeWordIdx: bestB.pos,
+            afterWordIdx: tailHits[0].pos + 1
+          };
+        }
+      }
+      return {
+        status: 'visible-partial-bottom',
+        startIdx,
+        endIdx: allWords.length - 1,
+        allowLeadSkip: false,
+        allowTrailSkip: true,
+        beforeWordIdx: bestB.pos,
+        afterWordIdx: allWords.length
+      };
+    }
+
+    // Case 3: Only end boundary found (start scrolled off top or beforeAnchor edited)
+    if (afterCands.length > 0) {
+      let bestA = afterCands[0];
+      let bestAScore = -Infinity;
+      for (const a of afterCands) {
+        const sc = a.score - 0.004 * Math.abs((a.docY || 0) - targetEndY);
+        if (sc > bestAScore) { bestAScore = sc; bestA = a; }
+      }
+      const endIdx = bestA.pos - 1;
+      if (!viewportTopScrolled) {
+        const headProbe = (sectionSpec.innerHead && sectionSpec.innerHead.length >= 3)
+          ? sectionSpec.innerHead
+          : (targetTokens || []).slice(0, 6).map(t => ({ strict: t.strict, loose: t.loose }));
+        const headHits = findAnchorCandidates(allWords, headProbe, 'after').filter(c => c.pos <= endIdx);
+        if (headHits.length > 0) {
+          return {
+            status: 'visible',
+            startIdx: headHits[0].pos,
+            endIdx,
+            allowLeadSkip: false,
+            allowTrailSkip: false,
+            beforeWordIdx: headHits[0].pos - 1,
+            afterWordIdx: bestA.pos
+          };
+        }
+      }
+      return {
+        status: 'visible-partial-top',
+        startIdx: 0,
+        endIdx,
+        allowLeadSkip: true,
+        allowTrailSkip: false,
+        beforeWordIdx: -1,
+        afterWordIdx: bestA.pos
+      };
+    }
+
+    // Case 4: Neither outside boundary matched — check inner anchors (if user edited surrounding text)
+    //         or middle-of-huge-section scroll vs genuinely off-screen page!
+    if (allWords.length > 0) {
+      const headProbe = (sectionSpec.innerHead && sectionSpec.innerHead.length >= 3)
+        ? sectionSpec.innerHead
+        : null;
+      const tailProbe = (sectionSpec.innerTail && sectionSpec.innerTail.length >= 3)
+        ? sectionSpec.innerTail
+        : null;
+      if (headProbe && tailProbe) {
+        const hHits = findAnchorCandidates(allWords, headProbe, 'after');
+        const tHits = findAnchorCandidates(allWords, tailProbe, 'before');
+        if (hHits.length > 0 && tHits.length > 0 && tHits[0].pos >= hHits[0].pos) {
+          return {
+            status: 'visible',
+            startIdx: hHits[0].pos,
+            endIdx: tHits[0].pos,
+            allowLeadSkip: false,
+            allowTrailSkip: false,
+            beforeWordIdx: hHits[0].pos - 1,
+            afterWordIdx: tHits[0].pos + 1
+          };
+        }
+      }
+
+      const viewMinY = getWordDocY(allWords[0]);
+      const viewMaxY = getWordDocY(allWords[allWords.length - 1]);
+      const overlapsDocY = viewMaxY >= targetStartY - 180 && viewMinY <= targetEndY + 700;
+      if (overlapsDocY && refContentSet.size > 0) {
+        const hitSet = new Set();
+        for (let wi = 0; wi < allWords.length; wi++) {
+          const l = allWords[wi].loose;
+          if (l && refContentSet.has(l)) hitSet.add(l);
+        }
+        const needHits = Math.min(4, Math.max(2, Math.ceil(refContentSet.size * 0.25)));
+        if (hitSet.size >= needHits) {
+          return {
+            status: 'visible-middle',
+            startIdx: 0,
+            endIdx: allWords.length - 1,
+            allowLeadSkip: true,
+            allowTrailSkip: true,
+            beforeWordIdx: -1,
+            afterWordIdx: allWords.length
+          };
+        }
+      }
+    }
+
+    return {
+      status: 'offscreen',
+      startIdx: -1,
+      endIdx: -1,
+      allowLeadSkip: false,
+      allowTrailSkip: false,
+      beforeWordIdx: -1,
+      afterWordIdx: -1
+    };
+  }
+
+  function alignVisibleCanvasToBlueprint(flatLines, targetText, opts = {}) {
+    const { targetParas, targetTokens, rarePos, uniqueStrictIdx } = buildTargetTokenStream(targetText);
+    const { bodyLeftX, bodyLines, allWords } = buildBodyWordStream(flatLines, targetParas);
+
+    const sectionScope = opts && opts.sectionScope ? opts.sectionScope : null;
+    let sectionScopeResult = null;
+    let sectionBeforeWord = null;
+    let sectionAfterWord = null;
+    let words = allWords;
+
+    const firstFl = bodyLines[0] || null;
+    const lastFl = bodyLines[bodyLines.length - 1] || null;
+    let allowLeadSkip = !!(firstFl && (firstFl.page.tileTopPx || 0) > 200);
+    let allowTrailSkip = !!(
       lastFl &&
       lastFl.line.baseY >= (lastFl.page.height || 1056) - 165
     );
-
-    const optionalLeadingTokens =
+    let optionalLeadingTokens =
       !allowLeadSkip &&
       targetParas.length > 1 &&
       targetParas[0].kind === 'header' &&
       targetParas[0].tokenCount <= 8
         ? targetParas[0].tokenCount
         : 0;
+
+    if (sectionScope) {
+      sectionScopeResult = resolveSectionWordRange(allWords, bodyLines, sectionScope, targetTokens);
+      if (!sectionScopeResult || sectionScopeResult.status === 'offscreen') {
+        return {
+          words: [],
+          allWords,
+          bodyLines,
+          bodyLeftX,
+          targetParas,
+          targetTokens,
+          rarePos,
+          uniqueStrictIdx,
+          alignment: {
+            wordStates: [],
+            wordTargetIdx: [],
+            slotGhosts: [[]],
+            alignedRange: { jStart: 0, jEnd: 0 },
+            stats: { matched: 0, wrong: 0, missing: 0, totalTarget: targetTokens.length }
+          },
+          spans: [],
+          paraStatuses: [],
+          missingGaps: [],
+          deleteBlockBadges: [],
+          allowLeadSkip: false,
+          allowTrailSkip: false,
+          sectionScopeResult: sectionScopeResult || { status: 'offscreen', startIdx: -1, endIdx: -1 },
+          sectionBeforeWord: null,
+          sectionAfterWord: null
+        };
+      }
+      words = sectionScopeResult.endIdx >= sectionScopeResult.startIdx
+        ? allWords.slice(sectionScopeResult.startIdx, sectionScopeResult.endIdx + 1)
+        : [];
+      allowLeadSkip = Boolean(sectionScopeResult.allowLeadSkip);
+      allowTrailSkip = Boolean(sectionScopeResult.allowTrailSkip);
+      optionalLeadingTokens = 0;
+      sectionBeforeWord =
+        sectionScopeResult.beforeWordIdx >= 0 && sectionScopeResult.beforeWordIdx < allWords.length
+          ? allWords[sectionScopeResult.beforeWordIdx]
+          : null;
+      sectionAfterWord =
+        sectionScopeResult.afterWordIdx >= 0 && sectionScopeResult.afterWordIdx < allWords.length
+          ? allWords[sectionScopeResult.afterWordIdx]
+          : null;
+      if (words.length === 0 && sectionBeforeWord && sectionAfterWord && sectionBeforeWord.fl === sectionAfterWord.fl) {
+        sectionScopeResult.isInlineEmpty = true;
+      }
+    }
 
     const alignment = alignWordStreamAffine(words, targetTokens, {
       allowLeadSkip,
@@ -2432,6 +2900,14 @@
     });
 
     const spans = getEditSpans(words, alignment);
+    if (sectionScopeResult && sectionScopeResult.isInlineEmpty && spans.length > 0) {
+      for (const sp of spans) {
+        if (sp.type === 'insert' && sp.slot === 0) {
+          sp.anchorWordOverride = sectionBeforeWord;
+          sp.nextWordOverride = sectionAfterWord;
+        }
+      }
+    }
 
     const paraMatchedTargets = new Map();
     const paraWrongCount = new Map();
@@ -2479,8 +2955,12 @@
           if (seenMissingPara.has(tp.idx)) continue;
           if (tp.idx === 0 && optionalLeadingTokens > 0) continue;
           seenMissingPara.add(tp.idx);
-          const afterLine = slot > 0 ? words[slot - 1].fl : null;
-          const beforeLine = slot < words.length ? words[slot].fl : null;
+          const isInlineEmptySection = Boolean(sectionScopeResult && sectionScopeResult.isInlineEmpty);
+          if (isInlineEmptySection) continue;
+          let afterLine = slot > 0 ? words[slot - 1].fl : null;
+          let beforeLine = slot < words.length ? words[slot].fl : null;
+          if (!afterLine && slot === 0 && sectionBeforeWord) afterLine = sectionBeforeWord.fl;
+          if (!beforeLine && slot === words.length && sectionAfterWord) beforeLine = sectionAfterWord.fl;
           if (afterLine || beforeLine) {
             missingGaps.push({
               targetPara: tp,
@@ -2562,6 +3042,7 @@
 
     return {
       words,
+      allWords,
       bodyLines,
       bodyLeftX,
       targetParas,
@@ -2574,7 +3055,10 @@
       missingGaps,
       deleteBlockBadges,
       allowLeadSkip,
-      allowTrailSkip
+      allowTrailSkip,
+      sectionScopeResult,
+      sectionBeforeWord,
+      sectionAfterWord
     };
   }
 
@@ -2676,6 +3160,8 @@
     getEditSpans,
     getCursorGhostFromAlignment,
     alignVisibleCanvasToBlueprint,
+    extractSelectionScope,
+    resolveSectionWordRange,
     buildFullDocBlueprint,
     areSemanticallyEquivalent,
     classifySuffixEdit,
